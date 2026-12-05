@@ -10,9 +10,15 @@ export async function resolveDerivIdentity(accounts: VerifiedDerivAccount[], pre
   const admin = createAdminClient();
   const subjects = [...new Set(accounts.map(account => account.account_id))].sort();
   const { data: existing, error: identityReadError } = await admin.from("external_identities").select("provider_subject,user_id").eq("provider", "deriv").in("provider_subject", subjects);
-  if (identityReadError) throw new DerivIdentityError("Deriv identity mapping is unavailable. Apply the unified identity migration.");
+  if (identityReadError) {
+    console.error("deriv_identity_mapping_read_failed", { code: identityReadError.code });
+    throw new DerivIdentityError("Deriv identity storage is unavailable. Check the production Supabase server key and migration state.");
+  }
   const { data: linkedAccounts, error: brokerReadError } = await admin.from("broker_connections").select("account_id,user_id").eq("broker", "deriv").in("account_id", subjects);
-  if (brokerReadError) throw new DerivIdentityError("Deriv account mapping is unavailable. Apply the unified identity migration.");
+  if (brokerReadError) {
+    console.error("deriv_broker_mapping_read_failed", { code: brokerReadError.code });
+    throw new DerivIdentityError("Deriv account storage is unavailable. Check the production Supabase server key and identity schema.");
+  }
   const mappedUsers = [...new Set([...(existing ?? []).map(row => row.user_id as string), ...(linkedAccounts ?? []).map(row => row.user_id as string)])];
   if (mappedUsers.length > 1 || (preferredUserId && mappedUsers.some(id => id !== preferredUserId))) {
     throw new DerivIdentityError("These Deriv accounts are already linked to different PURINE AI users. Sign in to the linked account; identities were not merged.");

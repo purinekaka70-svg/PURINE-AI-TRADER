@@ -1,0 +1,10 @@
+/* Dashboard navigation and section hierarchy */
+.dashboard-jump-nav{display:flex;align-items:center;gap:7px;overflow-x:auto;padding:2px 0 12px;margin:0 0 4px;scrollbar-width:thin;scrollbar-color:#34453f transparent}
+.dashboard-jump-nav a{flex:none;border:1px solid #29363d;background:#111920;border-radius:5px;color:#aab7bf;padding:7px 11px;text-decoration:none;font-size:9px;font-weight:600;transition:background .15s,border-color .15s,color .15s}
+.dashboard-jump-nav a:hover,.dashboard-jump-nav a:focus-visible{border-color:#438a70;background:#17251f;color:#8ce4bf;outline:none}
+.dashboard-section-heading{display:flex;align-items:center;gap:10px;margin:17px 0 9px;scroll-margin-top:18px}
+.dashboard-section-heading>span{width:25px;height:25px;display:grid;place-items:center;border:1px solid #325345;border-radius:6px;background:#14221d;color:#6ed5ac;font:700 9px Manrope}
+.dashboard-section-heading h2{margin:0;color:#dbe4e9;font:650 12px Manrope;letter-spacing:.1px}
+.dashboard-section-heading p{margin:3px 0 0;color:#788792;font-size:8px;line-height:1.4}
+#analysis,#execution,#reports,#journal{scroll-margin-top:18px}
+@media(max-width:760px){.dashboard-jump-nav{margin-right:-12px;padding-right:12px}.dashboard-section-heading{margin-top:14px}.dashboard-section-heading p{font-size:8px}}

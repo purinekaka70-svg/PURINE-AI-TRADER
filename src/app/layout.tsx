@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import "./globals.css";
 import "./terminal.css";
+import "./dashboard-organization.css";
 import "./pwa.css";
 import "./trade.css";
 import "./chart-tools.css";

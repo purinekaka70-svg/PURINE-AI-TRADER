@@ -53,7 +53,7 @@ function scoreRange(ticks: HistoricalTick[], start: number, end: number, config:
 export function runWalkForwardBacktest(ticks: HistoricalTick[]) {
   const usable = ticks.filter(t => Number.isFinite(t.quote) && t.quote > 0 && Number.isInteger(t.epoch)).sort((a, b) => a.epoch - b.epoch);
   const split = Math.floor(usable.length * 0.7);
-  if (usable.length < 250 || split < 150 || usable.length - split < 75) throw new Error("At least 250 stored ticks are required for a 70/30 walk-forward evaluation.");
+  if (usable.length < 250 || split < 150 || usable.length - split < 75) throw new Error("At least 250 stored ticks are required for a chronological 70/30 train/holdout evaluation.");
   const training = RULE_CANDIDATES.map(candidate => ({ id: candidate.id, result: scoreRange(usable, 0, split, candidate.config).summary }));
   const selected = [...training].sort((a, b) => (b.result.directionalHitRate ?? -1) - (a.result.directionalHitRate ?? -1) || b.result.resolvedDirectional - a.result.resolvedDirectional)[0];
   const candidate = RULE_CANDIDATES.find(item => item.id === selected.id)!;

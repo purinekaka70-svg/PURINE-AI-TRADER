@@ -141,3 +141,24 @@ test("Deriv login backfills legacy broker mappings through the identity migratio
   const identity = readFileSync(join(process.cwd(), "src/lib/deriv/identity.ts"), "utf8");
   assert.match(identity, /p_preferred_user_id: preferredUserId \?\? mappedUsers\[0\] \?\? null/);
 });
+
+test("chart markers retain the source signal and confirmed Deriv contract IDs", () => {
+  const chart = readFileSync(join(process.cwd(), "src/components/dashboard/deriv-candlestick-chart.tsx"), "utf8");
+  const terminal = readFileSync(join(process.cwd(), "src/components/dashboard/terminal.tsx"), "utf8");
+  assert.match(chart, /id: `signal:\$\{signal\.id\}`/);
+  assert.match(chart, /DERIV DEMO ENTRY #\$\{trade\.contract_id\}/);
+  assert.match(chart, /\$\{trade\.id\}:settlement/);
+  assert.match(terminal, /signal_id: trade\.signal_id/);
+});
+
+test("Demo performance is complete and grouped by account and currency", () => {
+  const migration = readFileSync(join(process.cwd(), "supabase/migrations/20261205110000_demo_performance_and_breakeven.sql"), "utf8");
+  const route = readFileSync(join(process.cwd(), "src/app/api/deriv/demo/trades/route.ts"), "utf8");
+  const dashboard = readFileSync(join(process.cwd(), "src/components/dashboard/terminal.tsx"), "utf8");
+  assert.match(migration, /security invoker[\s\S]*?where t\.user_id=auth\.uid\(\)[\s\S]*?group by t\.account_id,t\.currency/i);
+  assert.match(migration, /realized_payout_total numeric/);
+  assert.match(migration, /status in \('won','lost','sold','breakeven'\)/);
+  assert.match(route, /rpc\("get_deriv_demo_performance"\)/);
+  assert.match(dashboard, /row\.account_id === selectedDemoAccountId/);
+  assert.match(dashboard, /breakeven_contracts/);
+});

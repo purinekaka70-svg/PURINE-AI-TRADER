@@ -72,7 +72,7 @@ async function handle(_request: Request, context: Context, allowReconcile: boole
     const isComplete = contract.is_sold === true || contract.is_expired === true;
     const profit = Number(contract.profit);
     if (isComplete && Number.isFinite(profit)) {
-      const status = profit > 0 ? "won" : profit < 0 ? "lost" : "sold";
+      const status = contract.is_sold === true ? "sold" : profit > 0 ? "won" : profit < 0 ? "lost" : "breakeven";
       const rawExit = contract.sell_price ?? contract.exit_tick ?? contract.current_spot;
       const exitPrice = Number(rawExit);
       const safeContract = { contract_id: Number(contract.contract_id), status: contract.status, is_sold: contract.is_sold === true, is_expired: contract.is_expired === true, profit, sell_price: Number.isFinite(exitPrice) ? exitPrice : null, buy_price: Number(contract.buy_price), currency: typeof contract.currency === "string" ? contract.currency : account.currency ?? null, date_expiry: Number(contract.date_expiry) };

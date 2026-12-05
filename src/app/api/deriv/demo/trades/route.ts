@@ -26,9 +26,13 @@ export async function GET() {
   const { data: claims, error: authError } = await supabase.auth.getClaims();
   const userId = claims?.claims?.sub;
   if (authError || !userId) return NextResponse.json({ error: "Sign in required." }, { status: 401 });
-  const { data, error } = await supabase.from("deriv_demo_contracts").select("id,signal_id,account_id,account_mode,market_symbol,direction,contract_type,currency,duration_ticks,stake,proposal_id,ask_price,offered_payout,potential_profit,contract_id,buy_price,exit_price,profit_loss,status,error_code,created_at,opened_at,closed_at").eq("user_id", userId).order("created_at", { ascending: false }).limit(100);
+  const [{ data, error }, { data: performance, error: performanceError }] = await Promise.all([
+    supabase.from("deriv_demo_contracts").select("id,signal_id,account_id,account_mode,market_symbol,direction,contract_type,currency,duration_ticks,stake,proposal_id,ask_price,offered_payout,potential_profit,contract_id,buy_price,exit_price,profit_loss,status,error_code,created_at,opened_at,closed_at").eq("user_id", userId).order("created_at", { ascending: false }).limit(100),
+    supabase.rpc("get_deriv_demo_performance"),
+  ]);
   if (error) return NextResponse.json({ error: "Demo contract history is unavailable. Apply the demo contracts migration." }, { status: 503 });
-  return NextResponse.json({ trades: data ?? [] }, { headers: { "Cache-Control": "private, no-store" } });
+  if (performanceError) return NextResponse.json({ error: "Demo performance totals are unavailable. Apply the latest Supabase migration." }, { status: 503 });
+  return NextResponse.json({ trades: data ?? [], performance: performance ?? [] }, { headers: { "Cache-Control": "private, no-store" } });
 }
 
 export async function POST(request: Request) {

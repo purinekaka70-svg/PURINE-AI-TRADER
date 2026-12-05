@@ -5,7 +5,7 @@ import type { CandlestickData, IChartApi, IPriceLine, ISeriesApi, SeriesMarker, 
 
 export type Candle = CandlestickData<Time>;
 export type ChartSignal = { id: string; direction: "RISE" | "FALL" | "WAIT"; evaluated_at: string };
-export type ChartDemoTrade = { id: string; contract_id: number | null; market_symbol: string; direction: "RISE" | "FALL"; status: string; opened_at: string | null; closed_at: string | null };
+export type ChartDemoTrade = { id: string; signal_id: string; contract_id: number | null; market_symbol: string; direction: "RISE" | "FALL"; status: string; opened_at: string | null; closed_at: string | null };
 export type CandleTimeframe = 60 | 300 | 900 | 1800 | 3600;
 
 const timeframeLabels: Record<CandleTimeframe, string> = { 60: "1m", 300: "5m", 900: "15m", 1800: "30m", 3600: "1h" };
@@ -129,18 +129,18 @@ export function DerivCandlestickChart({ symbol, timeframe, onTimeframeChange, ca
       const bucket = Math.floor(epoch / timeframe) * timeframe;
       const candle = byTime.get(bucket);
       if (!candle) return [];
-      return [{ time: candle.time, position: signal.direction === "RISE" ? "belowBar" : signal.direction === "FALL" ? "aboveBar" : "inBar", color: signal.direction === "RISE" ? "#28bd83" : signal.direction === "FALL" ? "#e35b5b" : "#9aa5ae", shape: signal.direction === "RISE" ? "arrowUp" : signal.direction === "FALL" ? "arrowDown" : "circle", text: `AI ${signal.direction}` } as SeriesMarker<Time>];
+      return [{ id: `signal:${signal.id}`, time: candle.time, position: signal.direction === "RISE" ? "belowBar" : signal.direction === "FALL" ? "aboveBar" : "inBar", color: signal.direction === "RISE" ? "#28bd83" : signal.direction === "FALL" ? "#e35b5b" : "#9aa5ae", shape: signal.direction === "RISE" ? "arrowUp" : signal.direction === "FALL" ? "arrowDown" : "circle", text: `AI ${signal.direction} · ${signal.id.slice(0, 8)}` } as SeriesMarker<Time>];
     });
     for (const trade of demoTrades) {
       if (trade.contract_id === null) continue;
-      for (const [stamp, text, color] of [
-        ...(trade.opened_at ? [[trade.opened_at, `DERIV DEMO ENTRY #${trade.contract_id}`, "#d6b568"]] : []),
-        ...(trade.closed_at ? [[trade.closed_at, `DERIV DEMO ${trade.status.toUpperCase()} #${trade.contract_id}`, trade.status === "won" ? "#28bd83" : trade.status === "lost" ? "#e35b5b" : "#8c98a0"]] : []),
-      ] as [string, string, string][]) {
+      for (const [stamp, text, color, markerId] of [
+        ...(trade.opened_at ? [[trade.opened_at, `DERIV DEMO ENTRY #${trade.contract_id}`, "#d6b568", `${trade.id}:entry`]] : []),
+        ...(trade.closed_at ? [[trade.closed_at, `DERIV DEMO ${trade.status.toUpperCase()} #${trade.contract_id}`, trade.status === "won" ? "#28bd83" : trade.status === "lost" ? "#e35b5b" : "#8c98a0", `${trade.id}:settlement`]] : []),
+      ] as [string, string, string, string][]) {
         const epoch = Math.floor(new Date(stamp).getTime() / 1000);
         if (!Number.isFinite(epoch)) continue;
         const candle = byTime.get(Math.floor(epoch / timeframe) * timeframe);
-        if (candle) markers.push({ time: candle.time, position: trade.direction === "RISE" ? "belowBar" : "aboveBar", color, shape: trade.direction === "RISE" ? "arrowUp" : "arrowDown", text } as SeriesMarker<Time>);
+        if (candle) markers.push({ id: markerId, time: candle.time, position: trade.direction === "RISE" ? "belowBar" : "aboveBar", color, shape: trade.direction === "RISE" ? "arrowUp" : "arrowDown", text } as SeriesMarker<Time>);
       }
     }
     markersRef.current?.setMarkers(markers.sort((a, b) => Number(a.time) - Number(b.time)));

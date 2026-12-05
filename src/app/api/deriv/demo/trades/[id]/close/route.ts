@@ -5,6 +5,7 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { DERIV_TOKEN_COOKIE, openDerivToken } from "@/lib/deriv/token-cookie";
 import { parseVerifiedDerivAccounts } from "@/lib/deriv/accounts";
 import { closeDerivSocket, openDerivDemoSocket, requestDerivMessage } from "@/lib/deriv/demo-ws";
+import { centralSystemStatus } from "@/lib/analysis/system-status";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -19,7 +20,7 @@ export async function POST(request: Request, context: Context) {
   const userId = claims?.claims?.sub;
   if (authError || !userId) return NextResponse.json({ error: "Sign in required." }, { status: 401 });
   const { id } = await context.params;
-  const { data: trade, error } = await supabase.from("deriv_demo_contracts").select("id,account_id,contract_id,status,currency").eq("id", id).eq("user_id", userId).maybeSingle();
+  const { data: trade, error } = await supabase.from("deriv_demo_contracts").select("id,account_id,market_symbol,contract_id,status,currency").eq("id", id).eq("user_id", userId).maybeSingle();
   if (error || !trade) return NextResponse.json({ error: "Demo contract not found." }, { status: 404 });
   if (trade.status !== "open" || !trade.contract_id) return NextResponse.json({ error: "Only a broker-confirmed open contract can be closed." }, { status: 409 });
 
@@ -61,7 +62,7 @@ export async function POST(request: Request, context: Context) {
       const response = { contract_id: contractId, status: after.status ?? "sold", is_sold: after.is_sold === true, is_expired: after.is_expired === true, profit, sell_price: Number.isFinite(exit) ? exit : null, buy_price: Number(after.buy_price), currency: account.currency, close_request: "user_or_guarded_demo_close" };
       const { error: settleError } = await admin.rpc("settle_deriv_demo_contract", { p_trade_id: trade.id, p_status: after.is_sold === true ? "sold" : profit > 0 ? "won" : profit < 0 ? "lost" : "breakeven", p_exit_price: Number.isFinite(exit) ? exit : null, p_profit_loss: profit, p_response: response });
       if (settleError) return NextResponse.json({ error: "Deriv closed the contract, but PURINE could not store the verified result. Refresh the trade before retrying." }, { status: 503 });
-      return NextResponse.json({ status: "sold", contractId, profit, currency: account.currency }, { headers: { "Cache-Control": "private, no-store" } });
+      return NextResponse.json({ status: "sold", contractId, profit, currency: account.currency, systemStatus: centralSystemStatus("RECORDING_SETTLEMENT", { market: trade.market_symbol, detail: `Deriv confirmed the closed result for contract ${contractId}.` }) }, { headers: { "Cache-Control": "private, no-store" } });
     }
     return NextResponse.json({ status: "closing", contractId, message: "Deriv accepted the close request. Refresh shortly for the final settlement." }, { status: 202, headers: { "Cache-Control": "private, no-store" } });
   } catch {

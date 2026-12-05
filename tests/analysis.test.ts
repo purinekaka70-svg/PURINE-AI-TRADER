@@ -259,6 +259,21 @@ test("central decision forces WAIT on unknown or conflicting verification and ca
   assert.equal(timeframeUnknown.direction, "WAIT");
 });
 
+test("central system status is derived from analysis and verified Demo contract events", () => {
+  const evaluate = readFileSync(join(process.cwd(), "src/app/api/analysis/evaluate/route.ts"), "utf8");
+  const contracts = readFileSync(join(process.cwd(), "src/app/api/deriv/demo/trades/route.ts"), "utf8");
+  const purchase = readFileSync(join(process.cwd(), "src/app/api/deriv/demo/trades/[id]/purchase/route.ts"), "utf8");
+  const close = readFileSync(join(process.cwd(), "src/app/api/deriv/demo/trades/[id]/close/route.ts"), "utf8");
+  const terminal = readFileSync(join(process.cwd(), "src/components/dashboard/terminal.tsx"), "utf8");
+  assert.match(evaluate, /decision\.direction === "WAIT" \? "WAITING_FOR_OPPORTUNITY" : "OPPORTUNITY_DETECTED"/);
+  assert.match(contracts, /openTrade \? "MONITORING_CONTRACT"/);
+  assert.match(contracts, /proposal \? "AWAITING_CONFIRMATION"/);
+  assert.match(contracts, /recentlySettled \? "RECORDING_SETTLEMENT"/);
+  assert.match(purchase, /centralSystemStatus\("MONITORING_CONTRACT"/);
+  assert.match(close, /centralSystemStatus\("RECORDING_SETTLEMENT"/);
+  assert.match(terminal, /systemStatus\.state\.replaceAll\("_", " "\)/);
+});
+
 test("visual checks distinguish uncertain readings from verified mismatches", () => {
   const visual = { chartVisible: true, marketSymbol: "R_50", timeframeSeconds: 60, visiblePrice: 100, visibleStake: 1, visibleCurrency: "USD", accountMode: "DEMO" as const, chartTrend: "UP" as const, candlePattern: "bullish engulfing", confidence: 0.9 };
   const args = { expectedSymbol: "R_50", expectedTimeframe: 60, expectedStake: 1, expectedCurrency: "USD", expectedAccountMode: "DEMO" as const, apiFresh: true, apiPrice: 100, apiDirection: "RISE" as const };

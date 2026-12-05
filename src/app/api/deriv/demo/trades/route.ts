@@ -7,6 +7,7 @@ import { DERIV_TOKEN_COOKIE, openDerivToken } from "@/lib/deriv/token-cookie";
 import { parseVerifiedDerivAccounts } from "@/lib/deriv/accounts";
 import { analyzeMarketData } from "@/lib/analysis/engine";
 import { closeDerivSocket, openDerivDemoSocket, openDerivPublicSocket, requestDerivMessage } from "@/lib/deriv/demo-ws";
+import { centralSystemStatus } from "@/lib/analysis/system-status";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -26,13 +27,32 @@ export async function GET() {
   const { data: claims, error: authError } = await supabase.auth.getClaims();
   const userId = claims?.claims?.sub;
   if (authError || !userId) return NextResponse.json({ error: "Sign in required." }, { status: 401 });
-  const [{ data, error }, { data: performance, error: performanceError }] = await Promise.all([
-    supabase.from("deriv_demo_contracts").select("id,signal_id,account_id,account_mode,market_symbol,direction,contract_type,currency,duration_ticks,duration_value,duration_unit,stake,proposal_id,ask_price,offered_payout,potential_profit,contract_id,buy_price,exit_price,profit_loss,status,error_code,created_at,opened_at,closed_at").eq("user_id", userId).order("created_at", { ascending: false }).limit(100),
+  const [{ data, error }, { data: performance, error: performanceError }, { data: risk, error: riskError }] = await Promise.all([
+    supabase.from("deriv_demo_contracts").select("id,signal_id,account_id,account_mode,market_symbol,direction,contract_type,currency,duration_ticks,duration_value,duration_unit,stake,proposal_id,proposal_expires_at,ask_price,offered_payout,potential_profit,contract_id,buy_price,exit_price,profit_loss,status,error_code,created_at,opened_at,closed_at").eq("user_id", userId).order("created_at", { ascending: false }).limit(100),
     supabase.rpc("get_deriv_demo_performance"),
+    supabase.from("deriv_demo_risk_settings").select("trading_enabled,emergency_stop").eq("user_id", userId).maybeSingle(),
   ]);
   if (error) return NextResponse.json({ error: "Demo contract history is unavailable. Apply the demo contracts migration." }, { status: 503 });
   if (performanceError) return NextResponse.json({ error: "Demo performance totals are unavailable. Apply the latest Supabase migration." }, { status: 503 });
-  return NextResponse.json({ trades: data ?? [], performance: performance ?? [] }, { headers: { "Cache-Control": "private, no-store" } });
+  const openTrade = data?.find(trade => trade.status === "open");
+  const proposal = data?.find(trade => trade.status === "proposal_ready" && trade.proposal_expires_at && new Date(trade.proposal_expires_at).getTime() > Date.now());
+  const uncertain = data?.find(trade => trade.status === "purchase_unknown");
+  const latest = data?.[0];
+  const recentlySettled = latest?.closed_at && Date.now() - new Date(latest.closed_at).getTime() < 120_000
+    && ["won", "lost", "sold", "breakeven"].includes(latest.status);
+  const state = riskError || !risk ? "ERROR"
+    : !risk.trading_enabled || risk.emergency_stop ? "PAUSED"
+      : openTrade ? "MONITORING_CONTRACT"
+        : proposal ? "AWAITING_CONFIRMATION"
+          : uncertain ? "ERROR"
+            : recentlySettled ? "RECORDING_SETTLEMENT" : "WAITING_FOR_OPPORTUNITY";
+  const detail = state === "ERROR" ? "Risk or purchase state requires reconciliation."
+    : state === "PAUSED" ? "Demo risk settings are disabled or emergency-stopped."
+      : state === "MONITORING_CONTRACT" ? `Monitoring Deriv-confirmed contract ${openTrade?.contract_id ?? ""}.`.trim()
+        : state === "AWAITING_CONFIRMATION" ? "A verified Deriv proposal is waiting for explicit purchase confirmation."
+          : state === "RECORDING_SETTLEMENT" ? "The latest verified Deriv settlement is being recorded."
+            : "No approved opportunity or open contract is active.";
+  return NextResponse.json({ trades: data ?? [], performance: performance ?? [], systemStatus: centralSystemStatus(state, { market: openTrade?.market_symbol ?? proposal?.market_symbol ?? latest?.market_symbol, detail }) }, { headers: { "Cache-Control": "private, no-store" } });
 }
 
 export async function POST(request: Request) {
@@ -131,7 +151,7 @@ export async function POST(request: Request) {
     const { data: ready, error: readyError } = await admin.rpc("mark_deriv_demo_proposal_ready", { p_trade_id: tradeId, p_expires_at: expiresAt });
     if (readyError || ready !== true) throw new Error("proposal_persistence_failed");
 
-    return NextResponse.json({ tradeId, mode: "DEMO", direction: analysis.direction, contractType, stake: askPrice, payout, currency: account.currency, durationMinutes: parsed.data.durationMinutes, expiresAt: new Date(expiresAt).getTime(), status: "proposal_ready" }, { status: 201, headers: { "Cache-Control": "private, no-store" } });
+    return NextResponse.json({ tradeId, mode: "DEMO", direction: analysis.direction, contractType, stake: askPrice, payout, currency: account.currency, durationMinutes: parsed.data.durationMinutes, expiresAt: new Date(expiresAt).getTime(), status: "proposal_ready", systemStatus: centralSystemStatus("AWAITING_CONFIRMATION", { market: signal.market_symbol, detail: "Risk reservation succeeded. Review the verified Deriv proposal and explicitly confirm the Demo purchase." }) }, { status: 201, headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {
     if (tradeId) try { await createAdminClient().rpc("mark_deriv_demo_purchase_state", { p_trade_id: tradeId, p_status: "rejected", p_error_code: "proposal_persistence_failed", p_response: {} }); } catch { /* A reserved quote remains risk-blocking until reconciliation. */ }
     return NextResponse.json({ error: userSafeError(error), ...(tradeId ? { tradeId } : {}) }, { status: tradeId ? 422 : 503 });

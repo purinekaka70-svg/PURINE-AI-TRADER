@@ -12,6 +12,10 @@
 .trade-scan-button{min-height:44px;border:1px solid #a8893f;border-radius:5px;background:#302713;color:#f1d27a;font:700 11px 'DM Sans';letter-spacing:.45px;cursor:pointer}
 .trade-scan-button:hover:not(:disabled){background:#403317}
 .trade-scan-button:disabled{opacity:.55;cursor:not-allowed}
+.central-system-status{display:grid;gap:4px;padding:10px 12px;border:1px solid #2c3839;border-radius:5px;background:#0c1114}
+.central-system-status span{color:#a8893f;font-size:9px;letter-spacing:.55px}
+.central-system-status b{color:#e5c877;font-size:11px}
+.central-system-status small{color:#91a09f;font-size:10px;line-height:1.4}
 .trade-field{font-size:11px;gap:7px}
 .trade-field input,.trade-field select{height:44px;font-size:13px}
 .trade-ai-decision{padding:14px}

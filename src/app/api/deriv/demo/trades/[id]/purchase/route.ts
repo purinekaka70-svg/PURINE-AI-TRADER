@@ -6,6 +6,7 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { DERIV_TOKEN_COOKIE, openDerivToken } from "@/lib/deriv/token-cookie";
 import { parseVerifiedDerivAccounts } from "@/lib/deriv/accounts";
 import { closeDerivSocket, openDerivDemoSocket, requestDerivMessage } from "@/lib/deriv/demo-ws";
+import { centralSystemStatus } from "@/lib/analysis/system-status";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -56,7 +57,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
       await admin.rpc("mark_deriv_demo_purchase_state", { p_trade_id: trade.id, p_status: "purchase_unknown", p_error_code: "database_confirmation_failed", p_response: confirmation });
       return NextResponse.json({ error: "Deriv confirmed this Demo contract, but PURINE could not save it. Do not retry; reconcile the Deriv statement.", retryBlocked: true }, { status: 503 });
     }
-    return NextResponse.json({ tradeId: trade.id, contractId, status: "open", mode: "DEMO", stake: buyPrice, payout: Number.isFinite(payout) ? payout : Number(trade.offered_payout), currency: trade.currency }, { status: 201, headers: { "Cache-Control": "private, no-store" } });
+    return NextResponse.json({ tradeId: trade.id, contractId, status: "open", mode: "DEMO", stake: buyPrice, payout: Number.isFinite(payout) ? payout : Number(trade.offered_payout), currency: trade.currency, systemStatus: centralSystemStatus("MONITORING_CONTRACT", { market: trade.market_symbol, detail: `Deriv confirmed contract ${contractId}; contract monitoring is active.` }) }, { status: 201, headers: { "Cache-Control": "private, no-store" } });
   } catch (err) {
     const definiteRejection = err instanceof Error && /^buy:[A-Za-z0-9_]+$/.test(err.message);
     await admin.rpc("mark_deriv_demo_purchase_state", { p_trade_id: trade.id, p_status: definiteRejection ? "rejected" : "purchase_unknown", p_error_code: definiteRejection ? `deriv_${err.message.slice(4)}` : "buy_response_uncertain", p_response: definiteRejection ? { rejected: true, code: err.message.slice(4) } : {} });

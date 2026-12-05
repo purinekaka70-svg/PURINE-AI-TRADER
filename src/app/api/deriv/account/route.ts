@@ -3,6 +3,7 @@ import { cookies } from "next/headers";
 import { createClient } from "@/lib/supabase/server";
 import { DERIV_TOKEN_COOKIE, openDerivToken } from "@/lib/deriv/token-cookie";
 import { parseVerifiedDerivAccounts } from "@/lib/deriv/accounts";
+import { closeDerivSocket, openDerivDemoSocket, requestDerivMessage } from "@/lib/deriv/demo-ws";
 
 export const dynamic = "force-dynamic";
 
@@ -28,7 +29,20 @@ export async function GET() {
     }
     if (!response.ok) return NextResponse.json({ connected: false, error: response.status === 403 ? "Account details are unavailable. Confirm the Deriv app has the required account access." : "Deriv account information is temporarily unavailable." }, { status: 502, headers: { "Cache-Control": "private, no-store" } });
     const accounts = parseVerifiedDerivAccounts(await response.json());
-    return NextResponse.json({ connected: true, accounts }, { headers: { "Cache-Control": "private, no-store" } });
+    const demo = accounts.find(account => account.account_type?.toLowerCase() === "demo" || account.type?.toLowerCase() === "demo" || account.is_virtual === true);
+    if (!demo) return NextResponse.json({ connected: true, accounts }, { headers: { "Cache-Control": "private, no-store" } });
+    let socket: WebSocket | null = null;
+    try {
+      socket = await openDerivDemoSocket(auth.token, demo.account_id);
+      const balanceResponse = await requestDerivMessage(socket, { balance: 1 }, "balance");
+      const balance = balanceResponse.balance as Record<string, unknown> | undefined;
+      const withBalance = accounts.map(account => account.account_id === demo.account_id && balance && typeof balance.balance === "number" && Number.isFinite(balance.balance)
+        ? { ...account, balance: balance.balance, currency: typeof balance.currency === "string" ? balance.currency : account.currency }
+        : account);
+      return NextResponse.json({ connected: true, accounts: withBalance }, { headers: { "Cache-Control": "private, no-store" } });
+    } catch {
+      return NextResponse.json({ connected: true, accounts, balanceUnavailable: true }, { headers: { "Cache-Control": "private, no-store" } });
+    } finally { if (socket) closeDerivSocket(socket); }
   } catch {
     return NextResponse.json({ connected: false, error: "Could not reach Deriv account services." }, { status: 502, headers: { "Cache-Control": "private, no-store" } });
   }

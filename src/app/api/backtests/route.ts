@@ -18,7 +18,7 @@ export async function POST(request: Request) {
   if (!parsed.success) return NextResponse.json({ error: "Invalid market symbol." }, { status: 400 });
   const ticks: { price: number; observed_at: string; observation_seq: number }[] = [];
   for (let offset = 0; offset < 6000; offset += 1000) {
-    const { data, error } = await supabase.from("market_snapshots").select("price,observed_at,observation_seq").eq("user_id", subject).eq("market_symbol", parsed.data.symbol).order("observed_at", { ascending: true }).order("observation_seq", { ascending: true }).range(offset, offset + 999);
+    const { data, error } = await supabase.from("market_snapshots").select("price,observed_at,observation_seq").eq("user_id", subject).eq("market_symbol", parsed.data.symbol).eq("source", "deriv_server_verified").order("observed_at", { ascending: true }).order("observation_seq", { ascending: true }).range(offset, offset + 999);
     if (error) return NextResponse.json({ error: "Historical market data is unavailable. Apply the latest Supabase migrations." }, { status: 503 });
     ticks.push(...(data ?? []));
     if ((data?.length ?? 0) < 1000) break;

@@ -1,13 +1,17 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { analyzeTicks } from "@/lib/analysis/engine";
+import { analyzeMarketData } from "@/lib/analysis/engine";
 import { createClient } from "@/lib/supabase/server";
+import { createAdminClient } from "@/lib/supabase/admin";
+import { fetchDerivMarketData } from "@/lib/deriv/public-market";
 
 export const dynamic = "force-dynamic";
 const payloadSchema = z.object({
   symbol: z.string().regex(/^\w{2,30}$/),
   marketName: z.string().trim().min(1).max(100),
-  ticks: z.array(z.object({ quote: z.number().finite().positive(), epoch: z.number().int().positive() })).min(40).max(120),
+  timeframe: z.number().int().refine(value => [60, 300, 900, 1800, 3600].includes(value)).default(60),
+  ticks: z.array(z.object({ quote: z.number().finite().positive(), epoch: z.number().int().positive() })).max(120).optional(),
+  candles: z.array(z.object({ epoch: z.number().int().positive(), open: z.number().finite().positive(), high: z.number().finite().positive(), low: z.number().finite().positive(), close: z.number().finite().positive() })).max(120).optional(),
 });
 
 export async function POST(request: Request) {
@@ -19,21 +23,43 @@ export async function POST(request: Request) {
   let raw: unknown;
   try { raw = await request.json(); } catch { return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 }); }
   const parsed = payloadSchema.safeParse(raw);
-  if (!parsed.success) return NextResponse.json({ error: "At least 40 valid ticks are required for analysis." }, { status: 400 });
+  if (!parsed.success) return NextResponse.json({ error: "Invalid analysis request." }, { status: 400 });
+  let admin;
+  try { admin = createAdminClient(); } catch { return NextResponse.json({ error: "Trusted server-side Supabase credentials are required to store verified analysis." }, { status: 503 }); }
+  let marketData: Awaited<ReturnType<typeof fetchDerivMarketData>>;
+  try { marketData = await fetchDerivMarketData(parsed.data.symbol, parsed.data.timeframe); }
+  catch { return NextResponse.json({ error: "Deriv market data could not be verified. Analysis was not created." }, { status: 502 }); }
   const now = Math.floor(Date.now() / 1000);
-  if (parsed.data.ticks.some(tick => tick.epoch > now + 60 || tick.epoch < now - 7 * 86400)) return NextResponse.json({ error: "Tick timestamps are outside the accepted range." }, { status: 400 });
-  if (parsed.data.ticks.some((tick, index, ticks) => index > 0 && tick.epoch < ticks[index - 1].epoch)) return NextResponse.json({ error: "Tick timestamps must be ordered oldest to newest." }, { status: 400 });
-  const latest = parsed.data.ticks.at(-1)!;
-  const analysis = analyzeTicks(parsed.data.ticks.map(tick => tick.quote));
+  if (marketData.ticks.length < 40 || marketData.candles.length < 30) return NextResponse.json({ error: "Deriv has not provided enough current tick and candle history for analysis." }, { status: 422 });
+  const latest = marketData.ticks.at(-1)!;
+  const latestCandle = marketData.candles.at(-1)!;
+  if (now - latest.epoch > 30 || latest.epoch > now + 5 || now - latestCandle.epoch > parsed.data.timeframe * 2 + 60 || latestCandle.epoch > now + 5) return NextResponse.json({ error: "Deriv market data is stale. Wait for a current quote and candle before analysis." }, { status: 422 });
+  const evaluatedAt = new Date(latest.epoch * 1000).toISOString();
+  const tickRows = marketData.ticks.map(tick => ({ user_id: subject, market_symbol: parsed.data.symbol, observed_at: new Date(tick.epoch * 1000).toISOString(), price: tick.quote, source: "deriv_server_verified" }));
+  const { error: tickSaveError } = await admin.from("market_snapshots").upsert(tickRows, { onConflict: "user_id,market_symbol,observed_at,price" });
+  if (tickSaveError) return NextResponse.json({ error: "Verified Deriv observations could not be stored." }, { status: 503 });
+  const { error: entrySaveError } = await admin.from("market_snapshots").upsert({ user_id: subject, market_symbol: parsed.data.symbol, observed_at: evaluatedAt, price: latest.quote, source: "deriv_server_verified" }, { onConflict: "user_id,market_symbol,observed_at,price" });
+  if (entrySaveError) return NextResponse.json({ error: "The signal entry observation could not be saved." }, { status: 503 });
+  const { data: entryObservation, error: entryLookupError } = await admin.from("market_snapshots").select("observation_seq").eq("user_id", subject).eq("market_symbol", parsed.data.symbol).eq("observed_at", evaluatedAt).eq("price", latest.quote).eq("source", "deriv_server_verified").order("observation_seq", { ascending: true }).limit(1).maybeSingle();
+  if (entryLookupError || entryObservation?.observation_seq == null) return NextResponse.json({ error: "The signal entry observation could not be verified." }, { status: 503 });
+  const candlesToStore = marketData.candles.map(c => ({ user_id: subject, market_symbol: parsed.data.symbol, timeframe_seconds: parsed.data.timeframe, candle_epoch: c.epoch, open: c.open, high: c.high, low: c.low, close: c.close, data_verified: true }));
+  const { error: candleSaveError } = await admin.from("market_candles").upsert(candlesToStore, { onConflict: "user_id,market_symbol,timeframe_seconds,candle_epoch" });
+  if (candleSaveError) return NextResponse.json({ error: "Verified Deriv candles could not be stored." }, { status: 503 });
+  const historyLookups = await Promise.all([3600, 86400].map(age => admin.from("market_snapshots").select("price,observed_at").eq("user_id", subject).eq("market_symbol", parsed.data.symbol).eq("source", "deriv_server_verified").lte("observed_at", new Date((latest.epoch - age) * 1000).toISOString()).order("observed_at", { ascending: false }).order("observation_seq", { ascending: false }).limit(1).maybeSingle()));
+  const historicalTicks = historyLookups.flatMap(result => result.data ? [{ quote: Number(result.data.price), epoch: Math.floor(new Date(result.data.observed_at).getTime() / 1000) }] : []);
+  historicalTicks.push(latest);
+  const analysis = analyzeMarketData({ ticks: marketData.ticks, candles: marketData.candles, historicalTicks });
   const row = {
     user_id: subject,
     market_symbol: parsed.data.symbol,
     market_name: parsed.data.marketName,
     direction: analysis.direction,
-    evaluated_at: new Date(latest.epoch * 1000).toISOString(),
+    evaluated_at: evaluatedAt,
     evaluated_epoch: latest.epoch,
+    entry_observation_seq: entryObservation.observation_seq,
     entry_price: latest.quote,
     outcome_target_ticks: 10,
+    data_verified: true,
     evidence_score: analysis.evidenceScore,
     confidence: null,
     confidence_kind: "none",
@@ -42,7 +68,7 @@ export async function POST(request: Request) {
     rejection_reasons: analysis.rejectionReasons,
     invalidation_conditions: analysis.invalidation,
   };
-  const { data, error } = await supabase.from("ai_signals").upsert(row, { onConflict: "user_id,market_symbol,evaluated_epoch", ignoreDuplicates: true }).select("id").maybeSingle();
+  const { data, error } = await admin.from("ai_signals").upsert(row, { onConflict: "user_id,market_symbol,evaluated_epoch" }).select("id").maybeSingle();
   if (error) return NextResponse.json({ error: "Signal could not be saved. Apply the Supabase migrations and try again." }, { status: 503 });
   const riskEvents = [
     analysis.anomalyZ !== null && Math.abs(analysis.anomalyZ) >= 3 ? { eventType: "tick_return_outlier", severity: Math.abs(analysis.anomalyZ) >= 6 ? "critical" : "warning", details: { anomaly_z: Number(analysis.anomalyZ.toFixed(3)), observed_epoch: latest.epoch } } : null,
@@ -50,8 +76,8 @@ export async function POST(request: Request) {
   ].filter((event): event is NonNullable<typeof event> => Boolean(event));
   for (const event of riskEvents) {
     const since = new Date(Date.now() - 5 * 60 * 1000).toISOString();
-    const { data: recent } = await supabase.from("risk_events").select("id").eq("user_id", subject).eq("market_symbol", parsed.data.symbol).eq("event_type", event.eventType).gte("created_at", since).limit(1);
-    if (!recent?.length) await supabase.from("risk_events").insert({ user_id: subject, market_symbol: parsed.data.symbol, severity: event.severity, event_type: event.eventType, details: event.details });
+    const { data: recent } = await admin.from("risk_events").select("id").eq("user_id", subject).eq("market_symbol", parsed.data.symbol).eq("event_type", event.eventType).gte("created_at", since).limit(1);
+    if (!recent?.length) await admin.from("risk_events").insert({ user_id: subject, market_symbol: parsed.data.symbol, severity: event.severity, event_type: event.eventType, details: event.details });
   }
   return NextResponse.json({ analysis, signalRecorded: Boolean(data?.id), signalId: data?.id ?? null }, { headers: { "Cache-Control": "private, no-store" } });
 }

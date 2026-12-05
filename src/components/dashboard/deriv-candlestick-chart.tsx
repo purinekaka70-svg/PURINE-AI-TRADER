@@ -5,6 +5,7 @@ import type { CandlestickData, IChartApi, IPriceLine, ISeriesApi, SeriesMarker, 
 
 export type Candle = CandlestickData<Time>;
 export type ChartSignal = { id: string; direction: "RISE" | "FALL" | "WAIT"; evaluated_at: string };
+export type ChartDemoTrade = { id: string; contract_id: number | null; market_symbol: string; direction: "RISE" | "FALL"; status: string; opened_at: string | null; closed_at: string | null };
 export type CandleTimeframe = 60 | 300 | 900 | 1800 | 3600;
 
 const timeframeLabels: Record<CandleTimeframe, string> = { 60: "1m", 300: "5m", 900: "15m", 1800: "30m", 3600: "1h" };
@@ -16,12 +17,13 @@ type Props = {
   candles: Candle[];
   currentPrice: number | null;
   signals: ChartSignal[];
+  demoTrades: ChartDemoTrade[];
   loading: boolean;
   error: string;
   analysis: { direction: "RISE" | "FALL" | "WAIT"; risk: string; trendBps: number | null; momentumBps: number | null; support: number | null; resistance: number | null };
 };
 
-export function DerivCandlestickChart({ symbol, timeframe, onTimeframeChange, candles, currentPrice, signals, loading, error, analysis }: Props) {
+export function DerivCandlestickChart({ symbol, timeframe, onTimeframeChange, candles, currentPrice, signals, demoTrades, loading, error, analysis }: Props) {
   const [chartError, setChartError] = useState("");
   const hostRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
@@ -122,16 +124,27 @@ export function DerivCandlestickChart({ symbol, timeframe, onTimeframeChange, ca
     const byTime = new Map<number, Candle>();
     for (const candle of candles) byTime.set(Number(candle.time), candle);
     const markers: SeriesMarker<Time>[] = signals.flatMap(signal => {
-      if (signal.direction === "WAIT") return [];
       const epoch = Math.floor(new Date(signal.evaluated_at).getTime() / 1000);
       if (!Number.isFinite(epoch)) return [];
       const bucket = Math.floor(epoch / timeframe) * timeframe;
       const candle = byTime.get(bucket);
       if (!candle) return [];
-      return [{ time: candle.time, position: signal.direction === "RISE" ? "belowBar" : "aboveBar", color: signal.direction === "RISE" ? "#28bd83" : "#e35b5b", shape: signal.direction === "RISE" ? "arrowUp" : "arrowDown", text: `AI ${signal.direction}` } as SeriesMarker<Time>];
+      return [{ time: candle.time, position: signal.direction === "RISE" ? "belowBar" : signal.direction === "FALL" ? "aboveBar" : "inBar", color: signal.direction === "RISE" ? "#28bd83" : signal.direction === "FALL" ? "#e35b5b" : "#9aa5ae", shape: signal.direction === "RISE" ? "arrowUp" : signal.direction === "FALL" ? "arrowDown" : "circle", text: `AI ${signal.direction}` } as SeriesMarker<Time>];
     });
+    for (const trade of demoTrades) {
+      if (trade.contract_id === null) continue;
+      for (const [stamp, text, color] of [
+        ...(trade.opened_at ? [[trade.opened_at, `DERIV DEMO ENTRY #${trade.contract_id}`, "#d6b568"]] : []),
+        ...(trade.closed_at ? [[trade.closed_at, `DERIV DEMO ${trade.status.toUpperCase()} #${trade.contract_id}`, trade.status === "won" ? "#28bd83" : trade.status === "lost" ? "#e35b5b" : "#8c98a0"]] : []),
+      ] as [string, string, string][]) {
+        const epoch = Math.floor(new Date(stamp).getTime() / 1000);
+        if (!Number.isFinite(epoch)) continue;
+        const candle = byTime.get(Math.floor(epoch / timeframe) * timeframe);
+        if (candle) markers.push({ time: candle.time, position: trade.direction === "RISE" ? "belowBar" : "aboveBar", color, shape: trade.direction === "RISE" ? "arrowUp" : "arrowDown", text } as SeriesMarker<Time>);
+      }
+    }
     markersRef.current?.setMarkers(markers.sort((a, b) => Number(a.time) - Number(b.time)));
-  }, [candles, signals, timeframe]);
+  }, [candles, signals, demoTrades, timeframe]);
 
   return <div className="candle-chart-wrap">
     <div className="candle-chart-toolbar">

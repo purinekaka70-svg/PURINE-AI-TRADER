@@ -1,66 +1,84 @@
 export type Direction = "RISE" | "FALL" | "WAIT";
-export type Analysis = {
-  direction: Direction;
-  evidenceScore: number;
-  risk: "low" | "moderate" | "high" | "unassessed";
-  momentumBps: number | null;
-  trendBps: number | null;
-  volatilityBps: number | null;
-  volatilityRatio: number | null;
-  anomalyZ: number | null;
-  support: number | null;
-  resistance: number | null;
-  evidence: string[];
-  rejectionReasons: string[];
-  invalidation: string[];
-};
 export type RuleConfig = { trendVolMultiplier: number; volatilitySpikeMultiplier: number; anomalyZThreshold: number };
+export type TickObservation = { quote: number; epoch: number };
+export type CandleObservation = { epoch: number; open: number; high: number; low: number; close: number };
 export const DEFAULT_RULE_CONFIG: RuleConfig = { trendVolMultiplier: 2, volatilitySpikeMultiplier: 2.5, anomalyZThreshold: 3 };
-
-function mean(xs: number[]) { return xs.reduce((a, b) => a + b, 0) / xs.length; }
-function deviation(xs: number[]) {
-  if (xs.length < 2) return 0;
-  const m = mean(xs);
-  return Math.sqrt(xs.reduce((sum, x) => sum + (x - m) ** 2, 0) / (xs.length - 1));
+export type Analysis = {
+  direction: Direction; risk: "low" | "moderate" | "high" | "unassessed"; evidenceScore: number;
+  trendBps: number | null; momentumBps: number | null; volatilityBps: number | null; volatilityRatio: number | null; anomalyZ: number | null;
+  support: number | null; resistance: number | null; evidence: string[]; rejectionReasons: string[]; invalidation: string[];
+  emaFast: number | null; emaSlow: number | null; rsi14: number | null; atrPct: number | null; structure: string; candlePattern: string;
+  candleCount: number; tickActivity: number | null; historicalHourBps: number | null; historicalDayBps: number | null;
+  explanation: string; monitorNext: string;
+};
+const mean = (a: number[]) => a.length ? a.reduce((s, n) => s + n, 0) / a.length : 0;
+const sd = (a: number[]) => { const m = mean(a); return Math.sqrt(mean(a.map(x => (x - m) ** 2))); };
+const bps = (a: number, b: number) => a > 0 && Number.isFinite(b) ? (b / a - 1) * 10000 : null;
+function ema(values: number[], period: number) { const alpha = 2 / (period + 1); return values.slice(1).reduce((v, x) => alpha * x + (1 - alpha) * v, values[0] ?? 0); }
+function rsi(values: number[]) {
+  if (values.length < 15) return null;
+  const changes = values.slice(-15).slice(1).map((x, i) => x - values.slice(-15)[i]);
+  const up = mean(changes.map(x => Math.max(0, x))), down = mean(changes.map(x => Math.max(0, -x)));
+  return down === 0 ? (up > 0 ? 100 : 50) : 100 - 100 / (1 + up / down);
 }
-
-/** Deterministic, uncalibrated rules. It is deliberately conservative and emits WAIT until enough ticks exist. */
-export function analyzeTicks(prices: number[], config: RuleConfig = DEFAULT_RULE_CONFIG): Analysis {
-  const p = prices.filter(Number.isFinite).filter(x => x > 0).slice(-120);
-  if (p.length < 40) return { direction: "WAIT", evidenceScore: 0, risk: "unassessed", momentumBps: null, trendBps: null, volatilityBps: null, volatilityRatio: null, anomalyZ: null, support: null, resistance: null, evidence: [], rejectionReasons: [`Need at least 40 valid ticks; currently have ${p.length}.`], invalidation: ["Continue collecting valid market ticks."] };
-  const returns = p.slice(1).map((x, i) => Math.log(x / p[i]));
-  const trendBps = (p.at(-1)! / p.at(-21)! - 1) * 10000;
-  const momentumBps = (p.at(-1)! / p.at(-6)! - 1) * 10000;
-  const baseVol = deviation(returns.slice(-40, -10));
-  const shortVol = deviation(returns.slice(-10));
-  const volatilityBps = shortVol * 10000;
-  const volatilityRatio = baseVol > 1e-12 ? shortVol / baseVol : null;
-  const recentMean = mean(returns.slice(-31, -1));
-  const recentSd = deviation(returns.slice(-31, -1));
-  const anomalyZ = recentSd > 1e-12 ? (returns.at(-1)! - recentMean) / recentSd : 0;
-  const window = p.slice(-40);
-  const support = Math.min(...window);
-  const resistance = Math.max(...window);
-  const enoughMovement = baseVol > 0 && Math.abs(trendBps) > baseVol * 10000 * config.trendVolMultiplier;
-  const sameDirection = Math.sign(trendBps) !== 0 && Math.sign(trendBps) === Math.sign(momentumBps);
-  const volatilitySpike = volatilityRatio !== null && volatilityRatio >= config.volatilitySpikeMultiplier;
-  const anomalous = Math.abs(anomalyZ) >= config.anomalyZThreshold;
-  const evidence: string[] = [
-    `20-tick net movement: ${trendBps.toFixed(2)} bps.`,
-    `5-tick momentum: ${momentumBps.toFixed(2)} bps.`,
-    `Recent tick-return volatility: ${volatilityBps.toFixed(2)} bps standard deviation.`,
-    `40-tick observed range: ${support}–${resistance}.`,
-  ];
-  if (volatilityRatio !== null) evidence.push(`Short-term volatility / recent baseline: ${volatilityRatio.toFixed(2)}×.`);
-  if (anomalous) evidence.push(`Latest tick return is an outlier (${anomalyZ.toFixed(2)} standard deviations from recent returns).`);
-  const rejectionReasons: string[] = [];
-  if (!enoughMovement) rejectionReasons.push("Trend movement has not cleared the volatility-scaled minimum.");
-  if (!sameDirection) rejectionReasons.push("Short momentum does not align with the 20-tick direction.");
-  if (volatilitySpike) rejectionReasons.push("Short-term volatility is at least 2.5× its recent baseline.");
-  if (anomalous) rejectionReasons.push("A recent tick is statistically unusual; wait for conditions to normalize.");
-  const direction: Direction = enoughMovement && sameDirection && !volatilitySpike && !anomalous ? (trendBps > 0 ? "RISE" : "FALL") : "WAIT";
-  const evidenceScore = direction === "WAIT" ? 0 : Math.min(90, 50 + Math.round(Math.min(Math.abs(trendBps) / Math.max(baseVol * 10000 * config.trendVolMultiplier, 0.01), 2) * 12) + 10);
-  const risk = baseVol <= 1e-12 ? "unassessed" : anomalous || volatilitySpike ? "high" : volatilityRatio !== null && volatilityRatio > 1.5 ? "moderate" : "low";
-  const invalidation = direction === "WAIT" ? ["A new signal requires a fresh 40-tick sample and aligned evidence."] : ["Invalid if the next 5-tick momentum reverses sign.", "Invalid if a 3σ tick-return anomaly or a 2.5× volatility expansion appears."];
-  return { direction, evidenceScore, risk, momentumBps, trendBps, volatilityBps, volatilityRatio, anomalyZ, support, resistance, evidence, rejectionReasons, invalidation };
+function validCandles(input: CandleObservation[]) {
+  return input.filter(c => Number.isInteger(c.epoch) && [c.open,c.high,c.low,c.close].every(Number.isFinite) && c.low > 0 && c.high >= Math.max(c.open,c.close,c.low) && c.low <= Math.min(c.open,c.close,c.high)).sort((a,b)=>a.epoch-b.epoch).slice(-500);
+}
+export function analyzeMarketData(input: { ticks: TickObservation[]; candles: CandleObservation[]; historicalTicks?: TickObservation[]; config?: RuleConfig }): Analysis {
+  const config = input.config ?? DEFAULT_RULE_CONFIG;
+  const ticks = input.ticks.filter(t=>Number.isFinite(t.quote)&&t.quote>0&&Number.isInteger(t.epoch)).slice(-120);
+  const quotes = ticks.map(t=>t.quote), returns = quotes.slice(1).map((v,i)=>(v/quotes[i]-1)*10000);
+  const recent = returns.slice(-5), baseline = returns.slice(0,-5);
+  const trendBps = quotes.length >= 21 ? bps(quotes.at(-21)!,quotes.at(-1)!) : null;
+  const momentumBps = quotes.length >= 6 ? bps(quotes.at(-6)!,quotes.at(-1)!) : null;
+  const volatilityBps = returns.length >= 10 ? sd(returns) : null;
+  const volatilityRatio = baseline.length >= 10 && sd(baseline)>0 ? sd(recent)/sd(baseline) : null;
+  const anomalyZ = returns.length >= 12 && sd(returns.slice(0,-1))>0 ? (returns.at(-1)!-mean(returns.slice(0,-1)))/sd(returns.slice(0,-1)) : null;
+  const candles = validCandles(input.candles), closes = candles.map(c=>c.close);
+  const emaFast = closes.length>=9 ? ema(closes.slice(-60),9) : null, emaSlow = closes.length>=21 ? ema(closes.slice(-60),21) : null;
+  const rsi14 = rsi(closes);
+  const ranges = candles.slice(1).map((c,i)=>Math.max(c.high-c.low,Math.abs(c.high-candles[i].close),Math.abs(c.low-candles[i].close)));
+  const atr = ranges.length>=14 ? mean(ranges.slice(-14)) : null, atrPct = atr!==null&&closes.at(-1)!>0 ? atr/closes.at(-1)!*100 : null;
+  const last = candles.at(-1), prev = candles.at(-2);
+  const body = last ? Math.abs(last.close-last.open) : 0, span = last ? last.high-last.low : 0;
+  const candlePattern = !last ? "unavailable" : span===0 || body/span<0.12 ? "small-body / indecision" : prev && last.close>last.open && prev.close<prev.open && last.close>=prev.open && last.open<=prev.close ? "bullish engulfing" : prev && last.close<last.open && prev.close>prev.open && last.open>=prev.close && last.close<=prev.open ? "bearish engulfing" : last.close>last.open ? "bullish close" : "bearish close";
+  const structure = candles.length<6 ? "insufficient history" : candles.slice(-6).at(-1)!.high>Math.max(...candles.slice(-6,-1).map(c=>c.high)) ? "higher-high breakout" : candles.slice(-6).at(-1)!.low<Math.min(...candles.slice(-6,-1).map(c=>c.low)) ? "lower-low breakdown" : "range / mixed";
+  const historicalTicks=(input.historicalTicks??[]).filter(t=>Number.isFinite(t.quote)&&t.quote>0).sort((a,b)=>a.epoch-b.epoch);
+  const histAt=(age:number)=>{const now=ticks.at(-1)?.epoch??0,target=now-age,old=historicalTicks.filter(t=>t.epoch<=target).at(-1),current=historicalTicks.filter(t=>t.epoch<=now).at(-1);return old&&current&&target-old.epoch<=120&&now-current.epoch<=60?bps(old.quote,current.quote):null;};
+  const historicalHourBps=histAt(3600), historicalDayBps=histAt(86400);
+  const evidence:string[]=[], rejectionReasons:string[]=[];
+  if(trendBps!==null&&Math.abs(trendBps)>0)evidence.push(`Recent 20-tick movement ${trendBps.toFixed(2)} bps.`);
+  if(emaFast!==null&&emaSlow!==null)evidence.push(`Candle EMA(9/21): ${emaFast>emaSlow?"fast above slow":"fast below slow"}.`);
+  if(rsi14!==null)evidence.push(`14-candle RSI ${rsi14.toFixed(1)}.`);
+  if(candlePattern!=="unavailable")evidence.push(`Latest candle: ${candlePattern}.`);
+  if(structure!=="insufficient history")evidence.push(`Price structure: ${structure}.`);
+  if(historicalHourBps!==null)evidence.push(`Stored one-hour change ${historicalHourBps.toFixed(2)} bps.`);
+  if(historicalDayBps!==null)evidence.push(`Stored one-day change ${historicalDayBps.toFixed(2)} bps.`);
+  const reasons:string[]=[];
+  if(ticks.length<40)reasons.push("At least 40 recent ticks are required.");
+  if(candles.length<30)reasons.push("At least 30 valid candles are required for multi-timeframe confirmation.");
+  if(volatilityRatio!==null&&volatilityRatio>=config.volatilitySpikeMultiplier)reasons.push("Recent tick volatility is sharply elevated.");
+  if(anomalyZ!==null&&Math.abs(anomalyZ)>=config.anomalyZThreshold)reasons.push("Latest tick return is an outlier versus this sample.");
+  if(atrPct!==null&&atrPct>1)reasons.push("Candle ATR exceeds 1% of price; wait for volatility to settle.");
+  const signs=[trendBps,momentumBps].map(v=>v===null?0:Math.sign(v)), candleTrend=emaFast!==null&&emaSlow!==null?Math.sign(emaFast-emaSlow):0;
+  const aligned=signs.every(s=>s!==0&&s===signs[0])&&candleTrend!==0&&candleTrend===signs[0];
+  if(!aligned)reasons.push("Tick trend, short momentum, and candle EMA direction are not aligned.");
+  if(historicalHourBps!==null&&Math.sign(historicalHourBps)!==signs[0])reasons.push("Stored one-hour price movement conflicts with the short-term direction.");
+  if(historicalDayBps!==null&&Math.sign(historicalDayBps)!==signs[0])reasons.push("Stored one-day price movement conflicts with the short-term direction.");
+  if(rsi14!==null&&((signs[0]>0&&rsi14>=75)||(signs[0]<0&&rsi14<=25)))reasons.push("RSI is in an extreme zone against a fresh entry.");
+  if(structure==="range / mixed")reasons.push("Recent candle structure has no clear breakout or breakdown.");
+  if(!reasons.length&&ticks.length>=40&&candles.length>=30&&aligned){
+    if(signs[0]>0&&structure==="higher-high breakout"&&rsi14!==null&&rsi14<75) evidence.push("Trend and candle structure agree on upward pressure.");
+    else if(signs[0]<0&&structure==="lower-low breakdown"&&rsi14!==null&&rsi14>25) evidence.push("Trend and candle structure agree on downward pressure.");
+    else reasons.push("A candle structure confirmation is missing.");
+  }
+  if(reasons.length)rejectionReasons.push(...reasons);
+  const confirmed=reasons.length===0, direction:Direction=confirmed?(signs[0]>0?"RISE":"FALL"):"WAIT";
+  const risk:Analysis["risk"]=ticks.length<40||candles.length<30?"unassessed":(volatilityRatio!==null&&volatilityRatio>=2||Math.abs(anomalyZ??0)>=2.5|| (atrPct??0)>.6)?"high":reasons.length?"moderate":"low";
+  const score=Math.min(90, evidence.length*12+(aligned?18:0)+(structure!=="range / mixed"&&structure!=="insufficient history"?12:0));
+  return {direction,risk,evidenceScore:score,trendBps,momentumBps,volatilityBps,volatilityRatio,anomalyZ,support:quotes.length>=40?Math.min(...quotes.slice(-40)):null,resistance:quotes.length>=40?Math.max(...quotes.slice(-40)):null,evidence,rejectionReasons,invalidation:confirmed?[`Reassess if price closes back through the latest ${direction==="RISE"?"higher-high":"lower-low"} structure.`,`Reassess if EMA(9) crosses EMA(21) against ${direction.toLowerCase()} direction.`]:[],emaFast,emaSlow,rsi14,atrPct,structure,candlePattern,candleCount:candles.length,tickActivity:ticks.length>=2?(ticks.at(-1)!.epoch-ticks[0].epoch)/Math.max(1,ticks.length-1):null,historicalHourBps,historicalDayBps,explanation:confirmed?`A rule-based ${direction.toLowerCase()} setup meets the current tick, candle trend, and structure checks. This is an uncalibrated observation, not a probability.`:`WAIT because ${reasons.join(" ")}`,monitorNext:"Wait for the next candle close and re-evaluate; no order is placed."};
+}
+export function analyzeTicks(quotes:number[],config:RuleConfig=DEFAULT_RULE_CONFIG):Analysis {
+  const now=Math.floor(Date.now()/1000), ticks=quotes.slice(-120).map((quote,i)=>({quote,epoch:now-quotes.length+i}));
+  return analyzeMarketData({ticks,candles:[],config});
 }

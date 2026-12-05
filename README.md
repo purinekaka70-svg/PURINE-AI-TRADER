@@ -2,11 +2,11 @@
 
 **THINK. ANALYSE. TRADE.**
 
-Authenticated Next.js application for personal market analysis. The app has no trade execution. Market data uses Deriv's official public WebSocket endpoint. Deriv account access uses OAuth 2.0 Authorization Code with PKCE; the access token is exchanged and retained server-side in an encrypted, HttpOnly cookie. OAuth has no refresh token, so expired authorization requires reconnecting through Deriv.
+Authenticated Next.js application for evidence-based market analysis and manually confirmed Deriv Demo Rise/Fall execution. Paper trading endpoints are removed from the main app. Real-account trading remains disabled. Market data uses Deriv's public WebSocket endpoint. Deriv account access uses OAuth 2.0 Authorization Code with PKCE; the access token is exchanged and retained server-side in an encrypted, HttpOnly cookie. OAuth has no refresh token, so expired authorization requires reconnecting through Deriv.
 
 ## Local setup
 
-Requirements: Node.js 20.9+ and npm.
+Requirements: Node.js 22.11+ and npm.
 
 ```powershell
 cd "C:\Users\purin\Downloads\New folder\purine-ai-trading-intelligence"
@@ -18,11 +18,32 @@ Fill `.env.local` as described below, then run `npm run dev` and open http://loc
 
 ## Supabase: separate project and authentication
 
-1. Create a new Supabase project dedicated to this app.
-2. Run the SQL files in `supabase/migrations` in timestamp order in its SQL Editor. `supabase/schema.sql` is the consolidated schema for a fresh project.
-3. Set `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` in `.env.local`. A legacy anon key can be used as a fallback. Set `SUPABASE_SECRET_KEY` only on the server for secure Deriv identity mapping/session issuance. It bypasses RLS and must never use a `NEXT_PUBLIC_` variable.
-4. In Supabase Auth URL Configuration, set Site URL to `http://localhost:3000` for local work and add `http://localhost:3000/auth/confirm` to Redirect URLs. For production, set the Vercel domain as Site URL and add its `/auth/confirm` URL.
-5. Use Supabase email confirmation. For SSR token-hash confirmation, update the Confirm signup template link to `{{ .SiteURL }}/auth/confirm?token_hash={{ .TokenHash }}&type=email`. The reset email must use the same route with `type=recovery` and `next=/reset-password`.
+The production project for this repository is `ntyqrokemospkfkszurd`. Install dependencies, authenticate the Supabase CLI in a local terminal, and link this checkout:
+
+```powershell
+npm install
+npx supabase login
+npx supabase link --project-ref ntyqrokemospkfkszurd
+```
+
+The CLI may request the project's database password in the terminal. Do not put it in this repository, a command argument, or chat. Before changing a remote database, inspect its migration history and preview the pending SQL:
+
+```powershell
+npx supabase migration list --remote
+npx supabase db push --dry-run
+```
+
+Only apply the changes after the dry run shows the expected timestamped migrations and no unexpected schema drift:
+
+```powershell
+npx supabase db push
+```
+
+The SQL files in `supabase/migrations` are the source of truth. `supabase/schema.sql` is a consolidated reference for a fresh project, not an additional script to run after migrations. To preview and apply the hosted Auth settings declared in `supabase/config.jsonc`, use `npx supabase config diff` and then `npx supabase config push`; review the diff before accepting it. The config sets the production site URL, local and production confirmation redirects, ten-character minimum passwords, and email verification.
+
+Set `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` from this project in local and Vercel environments. A legacy anon key is accepted as a fallback. Set `SUPABASE_SECRET_KEY` only on the server for the Deriv identity/session bridge. It bypasses RLS and must never use a `NEXT_PUBLIC_` variable.
+
+For hosted email verification, in Supabase Auth URL Configuration, set Site URL to `https://purine-ai-trader.vercel.app` and allow `https://purine-ai-trader.vercel.app/auth/confirm` plus `http://localhost:3000/auth/confirm`. In the hosted Auth email templates, use `{{ .SiteURL }}/auth/confirm?token_hash={{ .TokenHash }}&type=email` for confirmation. The password recovery template must route to `/auth/confirm?token_hash={{ .TokenHash }}&type=recovery&next=/reset-password`. Supabase's default hosted SMTP is rate-limited; configure a production SMTP provider before relying on signup and recovery email delivery.
 
 Tables have RLS enabled and user-scoped policies. Authenticated private pages verify claims on the server, and the Supabase middleware refreshes cookie sessions.
 
@@ -44,7 +65,7 @@ After the app loads, the browser opens the documented public stream `wss://api.d
 
 ### Candlestick chart
 
-The dashboard requests Deriv `ticks_history` using `style: "candles"`, the selected supported granularity (60, 300, 900, 1800, or 3600 seconds), and a seven-day start boundary. If Deriv caps a response at 2,000 bars, the app requests older time windows until it reaches that boundary or Deriv returns fewer bars; it collapses duplicate candle timestamps and shows only the history Deriv actually returned. Live Deriv ticks update the current OHLC candle in place and create a new bucket only when a real tick arrives. The chart supports crosshair, price/time axes, zoom, touch scaling, and horizontal scroll. Current tick price, tick-derived support/resistance, analysis direction, trend/momentum readings, and stored RISE/FALL signal markers are shown. Signals are marked only where a matching candle exists. No trade-entry/exit markers are shown because this app does not execute or verify trades. Volume is omitted because the current synthetic-index data feed does not provide genuine volume data.
+The dashboard requests Deriv `ticks_history` using `style: "candles"`, the selected supported granularity (60, 300, 900, 1800, or 3600 seconds), and a seven-day start boundary. Live Deriv ticks update the current OHLC candle only when an actual tick arrives. The interactive chart shows tick-derived support/resistance, recorded AI signal markers, and contract markers only after a Deriv purchase confirmation with a stored contract ID. Volume is omitted because the current synthetic-index feed does not provide genuine volume data.
 
 Charts use TradingView Lightweight Charts 5.1 under Apache 2.0. The chart displays the required TradingView attribution/link; see the [official library licensing page](https://www.tradingview.com/free-charting-libraries/).
 
@@ -79,19 +100,22 @@ Push this folder to the GitHub repository `purine-ai-trading-intelligence`, impo
 - Deriv public symbol discovery and live tick WebSocket subscription with reconnect are implemented.
 - The dashboard includes an interactive Lightweight Charts candlestick chart, Deriv historical OHLC requests for 1m/5m/15m/30m/1h, live candle updates from real ticks, visible timeframe controls, analysis/risk lines, and recorded signal markers. Tested against Deriv's production public WebSocket on `1HZ100V`: active-symbol discovery succeeded, all five timeframe granularities returned real candles, successive one-minute history windows yielded over 10,000 unique bars across six responses, and a live tick subscription returned a real quote. This confirms the public data contract; it does not verify the authenticated Supabase dashboard flow in this workspace.
 - Deriv OAuth PKCE authorization and server-side account retrieval are implemented, but require a registered OAuth client ID and have not been live-tested in this restricted workspace.
-- Current account panel shows returned Options account identifiers/types/currencies only; it does not request or display balance.
-- A deterministic analysis engine runs over the live tick window for trend, momentum, volatility, support/resistance, and outlier checks. It defaults to WAIT until 40 ticks are available. Its rule score is explicitly uncalibrated and is never presented as probability or statistical confidence.
+- Current account panel shows verified Demo account balance when Deriv's account-scoped Demo WebSocket returns it; balance retrieval failure is shown as unavailable.
+- The deterministic analysis engine requires at least 40 ticks and 30 valid real candles before it can emit RISE/FALL. It checks aligned tick trend and momentum, EMA(9/21), RSI(14), ATR, recent candle structure, volatility expansion, outlier returns, and stored one-hour/one-day changes when available. Missing, conflicting, extreme, or stale evidence results in WAIT. Its score is uncalibrated, never a probability or statistical confidence.
 - Evaluations are stored per user and market. Directional hit rate is counted only after 10 subsequent stored ticks and is labeled as directional accuracy, not profit, returns, or trade win rate. WAIT records are excluded from directional accuracy.
-- The market-history insert route deduplicates identical user/market/time/price observations and resolves signal outcomes from later stored ticks. Apply all migrations in timestamp order before using persistence, identity mapping, and performance history.
+- Deriv ticks and candles used for persisted analysis are fetched by server-side requests to Deriv, not trusted from browser-submitted price payloads. The server stores verified source markers; direct authenticated writes to the market, candle, signal, and risk-event tables are revoked by migration `20261205080000`. Historical candles are stored in bounded batches for up to seven days where Deriv provides them. Signals created before server verification remain excluded from directional performance and cannot be executed.
+- The market-history route deduplicates observations; signal outcomes use observation sequence IDs so observations in the same second are not silently skipped. Apply all migrations in timestamp order before using persistence, Demo execution, identity mapping, and performance history.
 - The selected market is stored in the signed-in user's settings. The trading journal stores private analysis notes and user-reported manual trade outcomes; it does not claim broker verification or execute trades.
-- A walk-forward backtest compares three fixed rule configurations on each user's stored market ticks, selects only on the first 70% training segment, and reports the later 30% holdout separately. Reports are saved under RLS. This is directional hit-rate analysis, not Deriv contract P/L; it does not change live decisions.
+- The historical tick benchmark compares three fixed tick-only rules on a single chronological 70%/30% split. It is not repeated walk-forward validation and does not replay live candle confirmation. Its outcome is directional accuracy, not Deriv contract P/L; payout, fees, slippage, and execution are not modeled.
 - The analyzer is a transparent rules engine, not a trained AI model. Performance has not been evaluated on a representative historical dataset and must not be used as evidence of profitability.
-- No automated trading is implemented.
+- Deriv Demo execution is manual and two-step: request a fresh verified signal and real broker proposal, review account/direction/stake/payout/duration/expiry, then explicitly confirm the purchase. Confirmation re-verifies the same Demo account, atomically consumes the unexpired proposal, and submits one buy request. Only a verified Deriv purchase response with a contract ID creates a trade or chart entry marker. An uncertain response is blocked from retry and can be reconciled against Deriv's statement. Contract status and realized P/L are recorded only from Deriv. Per-user database risk limits and an emergency stop are checked before a proposal is reserved. No real-account WebSocket URL or order path is used.
+- Legacy paper-trading tables/migrations remain only as historical schema; their API routes and dashboard workflow have been removed. Paper results are not included in any visible performance metrics.
+- Browser status refresh is on demand; there is no persistent worker. Close the dashboard and continuous market collection/contract monitoring stops. Do not treat this as unattended production execution.
 
 ## Verification boundaries
 
-The public Deriv market stream and OHLC candle requests were tested against Deriv's production WebSocket: active symbols were returned, 1m/5m/15m/30m/1h requests all returned real candles, a seven-day one-minute history range returned over 10,000 unique candles across six responses, and a live tick subscription produced an actual quote. Supabase authentication/database and Deriv OAuth/account details cannot be tested until valid project/OAuth configuration is installed. `/api/health` reports whether the required environment is configured; successful configuration still requires a real sign-in and Deriv consent flow. Never send credentials in chat or commit `.env.local`.
+Run `npm run typecheck`, `npm run test:analysis`, and `npm run build` for local verification. The analysis suite covers WAIT gates, directional confirmation, candle validation, longer-horizon disagreement, benchmark holdout behavior, and source-level safeguards for Demo-only confirmed execution. It does not execute SQL against live Postgres. Supabase authentication/database and Deriv OAuth/account details cannot be end-to-end tested until migrations are applied and valid project/OAuth configuration is available. `/api/health` reports environment configuration, not successful sign-in or consent. Never send credentials in chat or commit `.env.local`.
 
-The official Deriv Options flow uses an account-scoped OTP URL to connect to either the demo or real WebSocket. Proposals are fetched before buying, open contracts are monitored, and early sell/contract updates are available only where contract flags/types support them. No trade execution path is enabled in PURINE AI TRADER yet; demo execution must be tested against a real Deriv demo account before any such stage is reported as working. Real-account execution remains outside the current implementation.
+The Deriv Demo purchase path uses only the account-scoped Demo OTP WebSocket. End-to-end Demo purchases and settlements have not been verified against an authorized account in this workspace. Migration `20261205100000` adds expiring proposal states and one-time purchase confirmation.
 
-The Vercel deployment is suitable for the web application and bounded API jobs. A continuously operating trading process must use a durable worker with reconnect/recovery and a deployment lifecycle independent of browser sessions; serverless invocations have maximum durations and scale with requests. That worker is not yet implemented or deployed.
+Vercel can host the web application and bounded API requests. Open Demo contracts are polled every 20 seconds while the dashboard is open; continuous collection and unattended Demo monitoring require a durable worker deployed independently from Vercel serverless requests. No such worker is implemented or deployed. Migrations `20261205040000` through `20261205100000` add verified market storage, signal sequencing, old isolated paper schema, guarded Demo contract recording, server-verified market-data permissions, purchase reconciliation, and the explicit proposal/confirmation state machine. They are present locally but have not been applied to the linked production database from this workspace. Apply migrations in timestamp order using an authenticated Supabase CLI connection and review the migration list first.

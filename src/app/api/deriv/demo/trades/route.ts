@@ -1,0 +1,134 @@
+import { NextResponse } from "next/server";
+import { cookies } from "next/headers";
+import { z } from "zod";
+import { createClient } from "@/lib/supabase/server";
+import { createAdminClient } from "@/lib/supabase/admin";
+import { DERIV_TOKEN_COOKIE, openDerivToken } from "@/lib/deriv/token-cookie";
+import { parseVerifiedDerivAccounts } from "@/lib/deriv/accounts";
+import { analyzeMarketData } from "@/lib/analysis/engine";
+import { closeDerivSocket, openDerivDemoSocket, openDerivPublicSocket, requestDerivMessage } from "@/lib/deriv/demo-ws";
+
+export const dynamic = "force-dynamic";
+export const runtime = "nodejs";
+const requestSchema = z.object({ intent: z.literal("quote"), signalId: z.string().uuid(), accountId: z.string().regex(/^[A-Za-z0-9_-]{2,64}$/), stake: z.number().finite().min(0.35).max(100000), durationTicks: z.number().int().min(1).max(100).default(10) });
+const failures: Record<string, string> = {
+  demo_trading_stopped: "Demo execution is disabled or stopped in risk settings.", demo_stake_exceeds_limit: "Stake exceeds the configured demo maximum.", account_not_verified_demo: "The selected account is not verified as a connected Demo account.", signal_not_found: "Signal not found.", signal_not_tradeable: "Only a fresh, low/moderate-risk RISE/FALL analysis can be executed.", signal_already_resolved: "This signal already has a measured outcome.", signal_stale: "Signal is stale. Wait for a new analysis.", signal_already_executed: "This signal already has an execution record. It will not be purchased again.", demo_max_open_reached: "Maximum open demo contracts reached.", demo_daily_trade_limit: "Maximum daily demo trades reached.", demo_daily_loss_limit: "Daily demo loss limit reached.", demo_consecutive_loss_limit: "Consecutive demo loss limit reached.", demo_loss_cooldown: "Demo trading cooldown after a loss is active.", demo_max_drawdown: "Maximum demo drawdown reached.", invalid_duration: "Contract duration is invalid.", contract_direction_mismatch: "Rise/Fall contract type did not match the analysis.", unfavorable_proposal: "Deriv's proposal does not offer a positive payout above stake.",
+};
+function userSafeError(error: unknown) {
+  const message = error instanceof Error ? error.message : "";
+  const sqlCode = message.match(/[a-z_]+$/)?.[0] ?? "";
+  return failures[sqlCode] ?? (message.startsWith("Deriv") ? message.split(":")[0] : "Demo purchase could not be completed. No live account was contacted.");
+}
+function object(value: unknown): Record<string, unknown> | null { return value && typeof value === "object" ? value as Record<string, unknown> : null; }
+
+export async function GET() {
+  const supabase = await createClient();
+  const { data: claims, error: authError } = await supabase.auth.getClaims();
+  const userId = claims?.claims?.sub;
+  if (authError || !userId) return NextResponse.json({ error: "Sign in required." }, { status: 401 });
+  const { data, error } = await supabase.from("deriv_demo_contracts").select("id,signal_id,account_id,account_mode,market_symbol,direction,contract_type,currency,duration_ticks,stake,proposal_id,ask_price,offered_payout,potential_profit,contract_id,buy_price,exit_price,profit_loss,status,error_code,created_at,opened_at,closed_at").eq("user_id", userId).order("created_at", { ascending: false }).limit(100);
+  if (error) return NextResponse.json({ error: "Demo contract history is unavailable. Apply the demo contracts migration." }, { status: 503 });
+  return NextResponse.json({ trades: data ?? [] }, { headers: { "Cache-Control": "private, no-store" } });
+}
+
+export async function POST(request: Request) {
+  if (request.headers.get("origin") !== new URL(request.url).origin) return NextResponse.json({ error: "Invalid request origin." }, { status: 403 });
+  const supabase = await createClient();
+  const { data: claims, error: authError } = await supabase.auth.getClaims();
+  const userId = claims?.claims?.sub;
+  if (authError || !userId) return NextResponse.json({ error: "Sign in required." }, { status: 401 });
+  let raw: unknown;
+  try { raw = await request.json(); } catch { return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 }); }
+  const parsed = requestSchema.safeParse(raw);
+  if (!parsed.success) return NextResponse.json({ error: "Invalid Demo order request." }, { status: 400 });
+  const cookieStore = await cookies();
+  const encodedToken = cookieStore.get(DERIV_TOKEN_COOKIE)?.value;
+  const auth = encodedToken ? openDerivToken(encodedToken) : null;
+  if (!auth || auth.subject !== userId) return NextResponse.json({ error: "Reconnect your Deriv account before placing a Demo order." }, { status: 401 });
+
+  const { data: signal, error: signalError } = await supabase.from("ai_signals").select("id,market_symbol,direction,evaluated_at,evaluated_epoch,entry_price,entry_observation_seq,risk_level,outcome,outcome_target_ticks,data_verified").eq("id", parsed.data.signalId).eq("user_id", userId).maybeSingle();
+  if (signalError || !signal) return NextResponse.json({ error: "Signal not found." }, { status: 404 });
+  if (!signal.data_verified || signal.outcome || !["RISE", "FALL"].includes(signal.direction) || ["high", "unassessed"].includes(signal.risk_level) || Date.now() - new Date(signal.evaluated_at).getTime() > 45000) return NextResponse.json({ error: "Only a fresh, server-verified, unresolved, non-high-risk RISE/FALL signal can be executed." }, { status: 422 });
+
+  const accountsResponse = await fetch("https://api.derivws.com/trading/v1/options/accounts", { headers: { authorization: `Bearer ${auth.token}`, accept: "application/json" }, cache: "no-store", signal: AbortSignal.timeout(12000) });
+  if (!accountsResponse.ok) return NextResponse.json({ error: "Deriv account verification failed. No order was sent." }, { status: 502 });
+  const accounts = parseVerifiedDerivAccounts(await accountsResponse.json());
+  const account = accounts.find(row => row.account_id === parsed.data.accountId);
+  const isDemo = account?.account_type?.toLowerCase() === "demo" || account?.type?.toLowerCase() === "demo" || account?.is_virtual === true;
+  if (!account || !isDemo) return NextResponse.json({ error: "Selected account is not verified as Demo. No order was sent." }, { status: 403 });
+  if (!account.currency) return NextResponse.json({ error: "Deriv did not verify the Demo account currency." }, { status: 422 });
+
+  if (Date.now() - new Date(signal.evaluated_at).getTime() > 45000) return NextResponse.json({ error: "Signal is stale. No Demo order was sent." }, { status: 422 });
+  let marketSocket: WebSocket | null = null;
+  let ticks: { quote: number; epoch: number }[];
+  let candles: { epoch: number; open: number; high: number; low: number; close: number }[];
+  try {
+    marketSocket = await openDerivPublicSocket();
+    const [historyResponse, candleResponse] = await Promise.all([
+      requestDerivMessage(marketSocket, { ticks_history: signal.market_symbol, count: 120, end: "latest", style: "ticks" }, "history"),
+      requestDerivMessage(marketSocket, { ticks_history: signal.market_symbol, count: 500, end: "latest", granularity: 60, style: "candles" }, "candles"),
+    ]);
+    const history = object(historyResponse.history);
+    const prices = Array.isArray(history?.prices) ? history.prices : [];
+    const times = Array.isArray(history?.times) ? history.times : [];
+    const candleRows = Array.isArray(candleResponse.candles) ? candleResponse.candles : [];
+    ticks = prices.flatMap((quote, index) => Number.isFinite(Number(quote)) && Number.isInteger(Number(times[index])) ? [{ quote: Number(quote), epoch: Number(times[index]) }] : []).sort((a, b) => a.epoch - b.epoch);
+    candles = candleRows.flatMap(value => {
+      const candle = object(value);
+      if (!candle) return [];
+      const item = { epoch: Number(candle.epoch), open: Number(candle.open), high: Number(candle.high), low: Number(candle.low), close: Number(candle.close) };
+      return Number.isInteger(item.epoch) && [item.open, item.high, item.low, item.close].every(Number.isFinite) ? [item] : [];
+    }).sort((a, b) => a.epoch - b.epoch);
+  } catch {
+    return NextResponse.json({ error: "Deriv live market data could not be verified. No Demo order was sent." }, { status: 502 });
+  } finally { if (marketSocket) closeDerivSocket(marketSocket); }
+  if (ticks.length < 40 || candles.length < 30) return NextResponse.json({ error: "Deriv did not provide enough current ticks and one-minute candles. No Demo order was sent." }, { status: 422 });
+  const latestTick = ticks.at(-1)!;
+  const now = Math.floor(Date.now() / 1000);
+  if (now - latestTick.epoch > 30 || now < latestTick.epoch - 10 || now - candles.at(-1)!.epoch > 180) return NextResponse.json({ error: "Deriv live ticks or candles are stale. No Demo order was sent." }, { status: 422 });
+  const analysis = analyzeMarketData({ ticks, candles });
+  if (analysis.direction !== signal.direction || analysis.risk === "high" || analysis.risk === "unassessed") return NextResponse.json({ error: "Current stored market evidence no longer confirms this signal. Wait for a new analysis." }, { status: 422 });
+
+  const contractType = analysis.direction === "RISE" ? "CALL" : "PUT";
+  let socket: WebSocket | null = null;
+  let tradeId: string | null = null;
+  try {
+    socket = await openDerivDemoSocket(auth.token, account.account_id);
+    const availability = await requestDerivMessage(socket, { contracts_for: signal.market_symbol }, "contracts_for");
+    const contractData = object(availability.contracts_for);
+    const offeredContracts = Array.isArray(contractData?.available) ? contractData.available : [];
+    const supported = offeredContracts.some(item => object(item)?.contract_type === contractType);
+    if (!supported) return NextResponse.json({ error: `Deriv does not currently offer ${contractType} for this symbol on the selected Demo account.` }, { status: 422 });
+
+    const requestedStake = Math.round(parsed.data.stake * 100) / 100;
+    const proposalMessage = await requestDerivMessage(socket, {
+      proposal: 1, amount: requestedStake, basis: "stake", contract_type: contractType, currency: account.currency,
+      duration: parsed.data.durationTicks, duration_unit: "t", underlying_symbol: signal.market_symbol,
+    }, "proposal");
+    const proposal = object(proposalMessage.proposal);
+    const proposalId = typeof proposal?.id === "string" ? proposal.id : "";
+    const askPrice = Number(proposal?.ask_price), payout = Number(proposal?.payout);
+    if (!/^[\w-]{8,128}$/.test(proposalId) || !Number.isFinite(askPrice) || askPrice <= 0 || askPrice > requestedStake + 0.01 || !Number.isFinite(payout) || payout <= askPrice) return NextResponse.json({ error: "Deriv's fresh proposal failed stake/payout validation. No order was sent." }, { status: 422 });
+
+    const safeProposal = { id: proposalId, ask_price: askPrice, payout, spot: Number.isFinite(Number(proposal?.spot)) ? Number(proposal?.spot) : null, spot_time: Number.isFinite(Number(proposal?.spot_time)) ? Number(proposal?.spot_time) : null };
+    const admin = createAdminClient();
+    const { data: reserved, error: reserveError } = await admin.rpc("reserve_deriv_demo_contract", {
+      p_user_id: userId,
+      p_signal_id: signal.id, p_account_id: account.account_id, p_currency: account.currency, p_contract_type: contractType,
+      p_duration_ticks: parsed.data.durationTicks, p_stake: askPrice, p_proposal_id: proposalId, p_ask_price: askPrice,
+      p_offered_payout: payout, p_spot: safeProposal.spot, p_spot_time: safeProposal.spot_time,
+      p_analysis_snapshot: { direction: analysis.direction, risk: analysis.risk, evidence_score: analysis.evidenceScore, evaluated_at: signal.evaluated_at, latest_tick_epoch: latestTick.epoch, candle_count: analysis.candleCount, reasons: analysis.evidence },
+      p_proposal_response: safeProposal,
+    });
+    if (reserveError || typeof reserved !== "string") throw new Error(reserveError?.message ?? "risk_reservation_failed");
+    tradeId = reserved;
+    const expiresAt = new Date(Date.now() + 60_000).toISOString();
+    const { data: ready, error: readyError } = await admin.rpc("mark_deriv_demo_proposal_ready", { p_trade_id: tradeId, p_expires_at: expiresAt });
+    if (readyError || ready !== true) throw new Error("proposal_persistence_failed");
+
+    return NextResponse.json({ tradeId, mode: "DEMO", direction: analysis.direction, contractType, stake: askPrice, payout, currency: account.currency, durationTicks: parsed.data.durationTicks, expiresAt: new Date(expiresAt).getTime(), status: "proposal_ready" }, { status: 201, headers: { "Cache-Control": "private, no-store" } });
+  } catch (error) {
+    if (tradeId) try { await createAdminClient().rpc("mark_deriv_demo_purchase_state", { p_trade_id: tradeId, p_status: "rejected", p_error_code: "proposal_persistence_failed", p_response: {} }); } catch { /* A reserved quote remains risk-blocking until reconciliation. */ }
+    return NextResponse.json({ error: userSafeError(error), ...(tradeId ? { tradeId } : {}) }, { status: tradeId ? 422 : 503 });
+  } finally { if (socket) closeDerivSocket(socket); }
+}

@@ -6,6 +6,8 @@ export type VerifiedDerivAccount = {
   currency?: string;
   account_name?: string;
   is_virtual?: boolean;
+  balance?: number;
+  status?: string;
 };
 
 function usableId(value: unknown): value is string {
@@ -29,6 +31,8 @@ export function parseVerifiedDerivAccounts(payload: unknown): VerifiedDerivAccou
     const safe: VerifiedDerivAccount = { account_id: accountId };
     for (const key of ["loginid", "account_type", "type", "currency", "account_name"] as const) if (typeof row[key] === "string" && row[key].length <= 100) safe[key] = row[key];
     if (typeof row.is_virtual === "boolean") safe.is_virtual = row.is_virtual;
+    if (typeof row.balance === "number" && Number.isFinite(row.balance)) safe.balance = row.balance;
+    if (typeof row.status === "string" && row.status.length <= 40) safe.status = row.status;
     return [safe];
   });
 }

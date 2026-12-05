@@ -8,7 +8,7 @@ export async function GET() {
   try {
     const { error } = await createAdminClient().from("external_identities").select("provider_subject").limit(1);
     derivIdentityStorageReady = !error;
-    if (error) console.error("deriv_identity_health_check_failed", { code: error.code });
+    if (error) console.error("deriv_identity_health_check_failed", { code: error.code, message: error.message, details: error.details, hint: error.hint });
   } catch {
     console.error("deriv_identity_health_check_failed", { reason: "admin_client_unavailable" });
   }

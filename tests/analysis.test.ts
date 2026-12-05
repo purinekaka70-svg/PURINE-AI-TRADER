@@ -171,6 +171,19 @@ test("Trade scan uses verified Deriv analysis and only enables a fresh matching 
   assert.match(execution, /Number\(signal\.duration_minutes\) !== parsed\.data\.durationMinutes/);
 });
 
+test("Demo manual and AI close paths verify an open sellable contract and use configured exit guards", () => {
+  const closeRoute = readFileSync(join(process.cwd(), "src/app/api/deriv/demo/trades/[id]/close/route.ts"), "utf8");
+  const closeMigration = readFileSync(join(process.cwd(), "supabase/migrations/20261206110000_demo_contract_early_close_guard.sql"), "utf8");
+  const terminal = readFileSync(join(process.cwd(), "src/components/dashboard/terminal.tsx"), "utf8");
+  assert.match(closeRoute, /openDerivDemoSocket/);
+  assert.match(closeRoute, /is_valid_to_sell !== true/);
+  assert.match(closeRoute, /sell: contractId, price: 0/);
+  assert.match(closeMigration, /begin_deriv_demo_close/);
+  assert.match(terminal, /reachedTakeProfit/);
+  assert.match(terminal, /reachedStopLoss/);
+  assert.match(terminal, /Close contract/);
+});
+
 test("Demo performance is complete and grouped by account and currency", () => {
   const migration = readFileSync(join(process.cwd(), "supabase/migrations/20261205110000_demo_performance_and_breakeven.sql"), "utf8");
   const route = readFileSync(join(process.cwd(), "src/app/api/deriv/demo/trades/route.ts"), "utf8");

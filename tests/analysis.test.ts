@@ -153,6 +153,24 @@ test("chart stays clear of repeated AI signal markers and retains confirmed Deri
   assert.match(terminal, /signal_id: trade\.signal_id/);
 });
 
+test("Trade scan uses verified Deriv analysis and only enables a fresh matching quote request", () => {
+  const terminal = readFileSync(join(process.cwd(), "src/components/dashboard/terminal.tsx"), "utf8");
+  const evaluate = readFileSync(join(process.cwd(), "src/app/api/analysis/evaluate/route.ts"), "utf8");
+  const snapshot = readFileSync(join(process.cwd(), "src/app/api/market/snapshots/route.ts"), "utf8");
+  const migration = readFileSync(join(process.cwd(), "supabase/migrations/20261206100000_time_horizon_signal_outcomes.sql"), "utf8");
+  const execution = readFileSync(join(process.cwd(), "src/app/api/deriv/demo/trades/route.ts"), "utf8");
+  assert.match(terminal, /fetch\("\/api\/analysis\/evaluate"/);
+  assert.match(terminal, /SCAN MARKET/);
+  assert.match(terminal, /freshScan\.direction !== "WAIT"/);
+  assert.match(terminal, /scanResult\.durationMinutes === contractDurationMinutes/);
+  assert.match(terminal, /executeDemo\(freshScan\.signalId\)/);
+  assert.match(terminal, /useState\(5\)/);
+  assert.match(evaluate, /outcome_horizon_seconds: parsed\.data\.durationMinutes \* 60/);
+  assert.match(snapshot, /laterTicks\.find\(tick => tick\.observed_at >= targetTime\)/);
+  assert.match(migration, /outcome_horizon_seconds integer/);
+  assert.match(execution, /Number\(signal\.duration_minutes\) !== parsed\.data\.durationMinutes/);
+});
+
 test("Demo performance is complete and grouped by account and currency", () => {
   const migration = readFileSync(join(process.cwd(), "supabase/migrations/20261205110000_demo_performance_and_breakeven.sql"), "utf8");
   const route = readFileSync(join(process.cwd(), "src/app/api/deriv/demo/trades/route.ts"), "utf8");

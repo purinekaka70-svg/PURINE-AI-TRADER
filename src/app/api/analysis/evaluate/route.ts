@@ -11,6 +11,7 @@ const payloadSchema = z.object({
   symbol: z.string().regex(/^\w{2,30}$/),
   marketName: z.string().trim().min(1).max(100),
   timeframe: z.number().int().refine(value => [60, 300, 900, 1800, 3600].includes(value)).default(60),
+  durationMinutes: z.number().int().refine(value => [1, 2, 5, 10, 15].includes(value)).default(1),
   ticks: z.array(z.object({ quote: z.number().finite().positive(), epoch: z.number().int().positive() })).max(120).optional(),
   candles: z.array(z.object({ epoch: z.number().int().positive(), open: z.number().finite().positive(), high: z.number().finite().positive(), low: z.number().finite().positive(), close: z.number().finite().positive() })).max(120).optional(),
 });
@@ -98,6 +99,8 @@ export async function POST(request: Request) {
     entry_observation_seq: entryObservation.observation_seq,
     entry_price: latest.quote,
     outcome_target_ticks: 10,
+    duration_minutes: parsed.data.durationMinutes,
+    outcome_horizon_seconds: parsed.data.durationMinutes * 60,
     data_verified: true,
     evidence_score: analysis.evidenceScore,
     confidence: null,

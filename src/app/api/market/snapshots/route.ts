@@ -32,13 +32,24 @@ export async function POST(request: Request) {
   if (!freshTicks.length) return NextResponse.json({ error: "Deriv returned no current observations to save." }, { status: 502 });
   const { error } = await admin.from("market_snapshots").upsert(freshTicks.map(tick => ({ user_id: claims.sub, market_symbol: parsed.data.symbol, observed_at: new Date(tick.epoch * 1000).toISOString(), price: tick.quote, source: "deriv_server_verified" })), { onConflict: "user_id,market_symbol,observed_at,price", ignoreDuplicates: true });
   if (error) return NextResponse.json({ error: "Market history could not be saved." }, { status: 503 });
-  const { data: openSignals } = await admin.from("ai_signals").select("id,direction,evaluated_at,entry_observation_seq,entry_price,outcome_target_ticks").eq("user_id", claims.sub).eq("market_symbol", parsed.data.symbol).is("outcome", null).order("evaluated_at", { ascending: true }).limit(50);
+  const { data: openSignals } = await admin.from("ai_signals").select("id,direction,evaluated_at,entry_observation_seq,entry_price,outcome_target_ticks,outcome_horizon_seconds").eq("user_id", claims.sub).eq("market_symbol", parsed.data.symbol).is("outcome", null).order("evaluated_at", { ascending: true }).limit(50);
   if (openSignals?.length) {
     const earliestSeq = Math.min(...openSignals.map(s => Number(s.entry_observation_seq ?? 0)));
     const { data: laterTicks } = await admin.from("market_snapshots").select("observed_at,price,observation_seq,source").eq("user_id", claims.sub).eq("market_symbol", parsed.data.symbol).eq("source", "deriv_server_verified").gt("observation_seq", earliestSeq).order("observation_seq", { ascending: true }).limit(1000);
     if (laterTicks) {
       for (const signal of openSignals) {
         if (signal.entry_price === null) continue;
+        const horizonSeconds = Number(signal.outcome_horizon_seconds ?? 0);
+        if (horizonSeconds > 0) {
+          const targetTime = new Date(new Date(signal.evaluated_at).getTime() + horizonSeconds * 1000).toISOString();
+          const exitTick = laterTicks.find(tick => tick.observed_at >= targetTime);
+          if (!exitTick) continue;
+          const exitPrice = Number(exitTick.price);
+          const entryPrice = Number(signal.entry_price);
+          const outcome = signal.direction === "WAIT" || exitPrice === entryPrice ? "neutral" : (signal.direction === "RISE" ? exitPrice > entryPrice : exitPrice < entryPrice) ? "win" : "loss";
+          await admin.from("ai_signals").update({ outcome, outcome_recorded_at: exitTick.observed_at }).eq("id", signal.id).eq("user_id", claims.sub).is("outcome", null);
+          continue;
+        }
         const horizon = Number(signal.outcome_target_ticks);
         const forward = (signal.entry_observation_seq == null
           ? laterTicks.filter(tick => tick.observed_at > signal.evaluated_at)

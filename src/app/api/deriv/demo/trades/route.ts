@@ -50,8 +50,9 @@ export async function POST(request: Request) {
   const auth = encodedToken ? openDerivToken(encodedToken) : null;
   if (!auth || auth.subject !== userId) return NextResponse.json({ error: "Reconnect your Deriv account before placing a Demo order." }, { status: 401 });
 
-  const { data: signal, error: signalError } = await supabase.from("ai_signals").select("id,market_symbol,direction,evaluated_at,evaluated_epoch,entry_price,entry_observation_seq,risk_level,outcome,outcome_target_ticks,data_verified").eq("id", parsed.data.signalId).eq("user_id", userId).maybeSingle();
+  const { data: signal, error: signalError } = await supabase.from("ai_signals").select("id,market_symbol,direction,evaluated_at,evaluated_epoch,entry_price,entry_observation_seq,risk_level,outcome,outcome_target_ticks,duration_minutes,data_verified").eq("id", parsed.data.signalId).eq("user_id", userId).maybeSingle();
   if (signalError || !signal) return NextResponse.json({ error: "Signal not found." }, { status: 404 });
+  if (Number(signal.duration_minutes) !== parsed.data.durationMinutes) return NextResponse.json({ error: "The selected contract duration does not match the freshly scanned forecast horizon. Scan again after choosing its duration." }, { status: 409 });
   if (!signal.data_verified || signal.outcome || !["RISE", "FALL"].includes(signal.direction) || ["high", "unassessed"].includes(signal.risk_level) || Date.now() - new Date(signal.evaluated_at).getTime() > 45000) return NextResponse.json({ error: "Only a fresh, server-verified, unresolved, non-high-risk RISE/FALL signal can be executed." }, { status: 422 });
 
   const accountsResponse = await fetch("https://api.derivws.com/trading/v1/options/accounts", { headers: { authorization: `Bearer ${auth.token}`, accept: "application/json" }, cache: "no-store", signal: AbortSignal.timeout(12000) });

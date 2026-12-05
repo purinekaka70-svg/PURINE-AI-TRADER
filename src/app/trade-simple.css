@@ -9,6 +9,9 @@
 .trade-panel-title{padding-bottom:13px}
 .trade-panel-title h2{font-size:20px}
 .trade-order-fields{grid-template-columns:1fr 1fr;gap:12px}
+.trade-scan-button{min-height:44px;border:1px solid #a8893f;border-radius:5px;background:#302713;color:#f1d27a;font:700 11px 'DM Sans';letter-spacing:.45px;cursor:pointer}
+.trade-scan-button:hover:not(:disabled){background:#403317}
+.trade-scan-button:disabled{opacity:.55;cursor:not-allowed}
 .trade-field{font-size:11px;gap:7px}
 .trade-field input,.trade-field select{height:44px;font-size:13px}
 .trade-ai-decision{padding:14px}

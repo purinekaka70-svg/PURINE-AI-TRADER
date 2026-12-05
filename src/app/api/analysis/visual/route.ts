@@ -16,7 +16,7 @@ const requestSchema = z.object({
   expectedTimeframe: z.number().int().refine(value => [60, 300, 900, 1800, 3600].includes(value)),
   expectedStake: z.number().finite().positive().max(100_000),
   expectedCurrency: z.string().trim().min(1).max(16),
-  expectedDurationTicks: z.number().int().min(5).max(50),
+  expectedDurationMinutes: z.number().int().refine(value => [1, 2, 5, 10, 15].includes(value)),
   expectedAccountMode: z.literal("DEMO"),
 });
 
@@ -57,7 +57,7 @@ export async function POST(request: Request) {
   try { raw = await request.json(); } catch { return NextResponse.json({ error: "Invalid frame request." }, { status: 400 }); }
   const parsed = requestSchema.safeParse(raw);
   if (!parsed.success) return NextResponse.json({ error: "Invalid screen frame or market context." }, { status: 400 });
-  const { image, expectedSymbol, expectedMarketName, expectedTimeframe, expectedStake, expectedCurrency, expectedDurationTicks, expectedAccountMode } = parsed.data;
+  const { image, expectedSymbol, expectedMarketName, expectedTimeframe, expectedStake, expectedCurrency, expectedDurationMinutes, expectedAccountMode } = parsed.data;
   const imageBytes = Buffer.byteLength(image, "utf8");
   if (imageBytes > 1_000_000) return NextResponse.json({ error: "Screen frame exceeds the 1 MB limit." }, { status: 413 });
 
@@ -146,12 +146,12 @@ export async function POST(request: Request) {
       maxOpenContracts: risk ? Number(risk.max_open_contracts) : null,
       sessionLimits: "ENFORCED_BY_DERIV_DEMO_RISK_ENGINE",
     },
-    contract: { stake: expectedStake, currency: expectedCurrency, durationTicks: expectedDurationTicks, accountMode: expectedAccountMode },
+    contract: { stake: expectedStake, currency: expectedCurrency, durationValue: expectedDurationMinutes, durationUnit: "m", accountMode: expectedAccountMode },
   });
   return NextResponse.json({
     observedAt: decision.evaluatedAt,
     status: verified.overallVerification,
-    context: { symbol: expectedSymbol, timeframeSeconds: expectedTimeframe, stake: expectedStake, currency: expectedCurrency, durationTicks: expectedDurationTicks, accountMode: expectedAccountMode },
+    context: { symbol: expectedSymbol, timeframeSeconds: expectedTimeframe, stake: expectedStake, currency: expectedCurrency, durationMinutes: expectedDurationMinutes, accountMode: expectedAccountMode },
     visual, direction: decision.direction, decision, explanation: decision.explanation,
     mismatches: verified.reasons,
     visualVerification: verified.visualVerification,

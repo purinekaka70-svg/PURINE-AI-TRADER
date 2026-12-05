@@ -10,7 +10,7 @@ import { closeDerivSocket, openDerivDemoSocket, openDerivPublicSocket, requestDe
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
-const requestSchema = z.object({ intent: z.literal("quote"), signalId: z.string().uuid(), accountId: z.string().regex(/^[A-Za-z0-9_-]{2,64}$/), stake: z.number().finite().min(0.35).max(100000), durationTicks: z.number().int().min(1).max(100).default(10) });
+const requestSchema = z.object({ intent: z.literal("quote"), signalId: z.string().uuid(), accountId: z.string().regex(/^[A-Za-z0-9_-]{2,64}$/), stake: z.number().finite().min(0.35).max(100000), durationMinutes: z.number().int().refine(value => [1, 2, 5, 10, 15].includes(value)).default(1) });
 const failures: Record<string, string> = {
   demo_trading_stopped: "Demo execution is disabled or stopped in risk settings.", demo_stake_exceeds_limit: "Stake exceeds the configured demo maximum.", account_not_verified_demo: "The selected account is not verified as a connected Demo account.", signal_not_found: "Signal not found.", signal_not_tradeable: "Only a fresh, low/moderate-risk RISE/FALL analysis can be executed.", signal_already_resolved: "This signal already has a measured outcome.", signal_stale: "Signal is stale. Wait for a new analysis.", signal_already_executed: "This signal already has an execution record. It will not be purchased again.", demo_max_open_reached: "Maximum open demo contracts reached.", demo_daily_trade_limit: "Maximum daily demo trades reached.", demo_daily_loss_limit: "Daily demo loss limit reached.", demo_consecutive_loss_limit: "Consecutive demo loss limit reached.", demo_loss_cooldown: "Demo trading cooldown after a loss is active.", demo_max_drawdown: "Maximum demo drawdown reached.", invalid_duration: "Contract duration is invalid.", contract_direction_mismatch: "Rise/Fall contract type did not match the analysis.", unfavorable_proposal: "Deriv's proposal does not offer a positive payout above stake.",
 };
@@ -27,7 +27,7 @@ export async function GET() {
   const userId = claims?.claims?.sub;
   if (authError || !userId) return NextResponse.json({ error: "Sign in required." }, { status: 401 });
   const [{ data, error }, { data: performance, error: performanceError }] = await Promise.all([
-    supabase.from("deriv_demo_contracts").select("id,signal_id,account_id,account_mode,market_symbol,direction,contract_type,currency,duration_ticks,stake,proposal_id,ask_price,offered_payout,potential_profit,contract_id,buy_price,exit_price,profit_loss,status,error_code,created_at,opened_at,closed_at").eq("user_id", userId).order("created_at", { ascending: false }).limit(100),
+    supabase.from("deriv_demo_contracts").select("id,signal_id,account_id,account_mode,market_symbol,direction,contract_type,currency,duration_ticks,duration_value,duration_unit,stake,proposal_id,ask_price,offered_payout,potential_profit,contract_id,buy_price,exit_price,profit_loss,status,error_code,created_at,opened_at,closed_at").eq("user_id", userId).order("created_at", { ascending: false }).limit(100),
     supabase.rpc("get_deriv_demo_performance"),
   ]);
   if (error) return NextResponse.json({ error: "Demo contract history is unavailable. Apply the demo contracts migration." }, { status: 503 });
@@ -107,7 +107,7 @@ export async function POST(request: Request) {
     const requestedStake = Math.round(parsed.data.stake * 100) / 100;
     const proposalMessage = await requestDerivMessage(socket, {
       proposal: 1, amount: requestedStake, basis: "stake", contract_type: contractType, currency: account.currency,
-      duration: parsed.data.durationTicks, duration_unit: "t", underlying_symbol: signal.market_symbol,
+      duration: parsed.data.durationMinutes, duration_unit: "m", underlying_symbol: signal.market_symbol,
     }, "proposal");
     const proposal = object(proposalMessage.proposal);
     const proposalId = typeof proposal?.id === "string" ? proposal.id : "";
@@ -116,10 +116,10 @@ export async function POST(request: Request) {
 
     const safeProposal = { id: proposalId, ask_price: askPrice, payout, spot: Number.isFinite(Number(proposal?.spot)) ? Number(proposal?.spot) : null, spot_time: Number.isFinite(Number(proposal?.spot_time)) ? Number(proposal?.spot_time) : null };
     const admin = createAdminClient();
-    const { data: reserved, error: reserveError } = await admin.rpc("reserve_deriv_demo_contract", {
+    const { data: reserved, error: reserveError } = await admin.rpc("reserve_deriv_demo_contract_timed", {
       p_user_id: userId,
       p_signal_id: signal.id, p_account_id: account.account_id, p_currency: account.currency, p_contract_type: contractType,
-      p_duration_ticks: parsed.data.durationTicks, p_stake: askPrice, p_proposal_id: proposalId, p_ask_price: askPrice,
+      p_duration_value: parsed.data.durationMinutes, p_duration_unit: "m", p_stake: askPrice, p_proposal_id: proposalId, p_ask_price: askPrice,
       p_offered_payout: payout, p_spot: safeProposal.spot, p_spot_time: safeProposal.spot_time,
       p_analysis_snapshot: { direction: analysis.direction, risk: analysis.risk, evidence_score: analysis.evidenceScore, evaluated_at: signal.evaluated_at, latest_tick_epoch: latestTick.epoch, candle_count: analysis.candleCount, reasons: analysis.evidence },
       p_proposal_response: safeProposal,
@@ -130,7 +130,7 @@ export async function POST(request: Request) {
     const { data: ready, error: readyError } = await admin.rpc("mark_deriv_demo_proposal_ready", { p_trade_id: tradeId, p_expires_at: expiresAt });
     if (readyError || ready !== true) throw new Error("proposal_persistence_failed");
 
-    return NextResponse.json({ tradeId, mode: "DEMO", direction: analysis.direction, contractType, stake: askPrice, payout, currency: account.currency, durationTicks: parsed.data.durationTicks, expiresAt: new Date(expiresAt).getTime(), status: "proposal_ready" }, { status: 201, headers: { "Cache-Control": "private, no-store" } });
+    return NextResponse.json({ tradeId, mode: "DEMO", direction: analysis.direction, contractType, stake: askPrice, payout, currency: account.currency, durationMinutes: parsed.data.durationMinutes, expiresAt: new Date(expiresAt).getTime(), status: "proposal_ready" }, { status: 201, headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {
     if (tradeId) try { await createAdminClient().rpc("mark_deriv_demo_purchase_state", { p_trade_id: tradeId, p_status: "rejected", p_error_code: "proposal_persistence_failed", p_response: {} }); } catch { /* A reserved quote remains risk-blocking until reconciliation. */ }
     return NextResponse.json({ error: userSafeError(error), ...(tradeId ? { tradeId } : {}) }, { status: tradeId ? 422 : 503 });

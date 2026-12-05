@@ -31,7 +31,7 @@ export function createCentralDecision(input: {
   verificationReasons?: string[];
   performance: PerformanceContext;
   risk: RiskContext;
-  contract?: { stake: number; currency: string; durationTicks: number; accountMode: "DEMO" | "LIVE" };
+  contract?: { stake: number; currency: string; durationValue: number; durationUnit: "s" | "m"; accountMode: "DEMO" | "LIVE" };
 }) {
   const verificationBlocksDirection = input.apiVerification !== "VERIFIED"
     || input.visualVerification === "DISAGREEMENT"

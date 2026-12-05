@@ -210,7 +210,7 @@ test("central decision forces WAIT on unknown or conflicting verification and ca
     analysis, market: "R_100", timeframeSeconds: 60, evaluatedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 40_000).toISOString(),
     performance: { availability: "VERIFIED" as const, resolvedDirectionalSignals: 12, correctDirectionalSignals: 8, directionalHitRate: 2 / 3, verifiedDemoContracts: 4, realizedDemoProfitLoss: -1.2, confidenceCalibrationAvailable: false as const },
     risk: { level: analysis.risk, tradingEnabled: true, emergencyStop: false, maxStake: 2, dailyLossLimit: 20, maxOpenContracts: 1, sessionLimits: "ENFORCED_BY_DERIV_DEMO_RISK_ENGINE" as const },
-    contract: { stake: 1, currency: "USD", durationTicks: 10, accountMode: "DEMO" as const },
+    contract: { stake: 1, currency: "USD", durationValue: 1, durationUnit: "m" as const, accountMode: "DEMO" as const },
   };
   const unknown = createCentralDecision({ ...base, apiVerification: "VERIFIED", visualVerification: "UNKNOWN" });
   assert.equal(unknown.direction, "WAIT");
@@ -226,4 +226,19 @@ test("visual checks distinguish uncertain readings from verified mismatches", ()
   assert.equal(verifyVisualMarket({ ...args, visual: { ...visual, confidence: 0.4 }, apiPrice: 101 }).overallVerification, "UNKNOWN");
   assert.equal(verifyVisualMarket({ ...args, visual: { ...visual, marketSymbol: "R_100" } }).overallVerification, "DISAGREEMENT");
   assert.equal(verifyVisualMarket({ ...args, visual: { ...visual, visiblePrice: 1000 } }).apiVerification, "DISAGREEMENT");
+});
+
+
+test("Rise/Fall Demo contracts use clock time for proposals and store the selected duration unit", () => {
+  const route = readFileSync(join(process.cwd(), "src/app/api/deriv/demo/trades/route.ts"), "utf8");
+  const migration = readFileSync(join(process.cwd(), "supabase/migrations/20261205140000_demo_time_based_durations.sql"), "utf8");
+  const terminal = readFileSync(join(process.cwd(), "src/components/dashboard/terminal.tsx"), "utf8");
+  assert.match(route, /duration: parsed\.data\.durationMinutes, duration_unit: "m"/);
+  assert.match(route, /reserve_deriv_demo_contract_timed/);
+  assert.match(route, /p_duration_value: parsed\.data\.durationMinutes, p_duration_unit: "m"/);
+  assert.match(migration, /add column if not exists duration_value integer/i);
+  assert.match(migration, /add column if not exists duration_unit text/i);
+  assert.match(migration, /duration_ticks drop not null/i);
+  assert.match(terminal, /Contract time<select/);
+  assert.match(terminal, /durationMinutes: contractDurationMinutesRef\.current/);
 });

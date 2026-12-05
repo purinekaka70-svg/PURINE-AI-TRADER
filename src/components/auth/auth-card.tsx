@@ -1,0 +1,14 @@
+import Link from "next/link";
+import { BrandMark } from "@/components/brand/brand-mark";
+import { DerivLoginButton } from "@/components/auth/deriv-login-button";
+import { requestPasswordReset, signIn, signUp, updatePassword } from "@/app/auth/actions";
+
+type AuthCardProps = { mode: "login" | "signup" | "forgot" | "reset"; error?: string; message?: string };
+
+export function AuthCard({ mode, error, message }: AuthCardProps) {
+  const titles = { login: "Welcome back", signup: "Create your account", forgot: "Reset your password", reset: "Choose a new password" };
+  const descriptions = { login: "Sign in to your private analysis workspace.", signup: "Create a secure account to get started.", forgot: "We’ll email a secure password reset link.", reset: "Use at least 10 characters for your new password." };
+  const action = { login: signIn, signup: signUp, forgot: requestPasswordReset, reset: updatePassword }[mode];
+  const showEmail = mode !== "reset";
+  return <main className="auth-page"><div className="auth-shell"><Link className="auth-brand" href="/"><span className="brand-emblem"><BrandMark/></span><b>PURINE <span>AI TRADER</span><small>THINK. ANALYSE. TRADE.</small></b></Link><section className="auth-card"><div className="auth-kicker">PRIVATE TRADING WORKSPACE</div><h1>{titles[mode]}</h1><p>{descriptions[mode]}</p>{error && <div className="auth-alert error">{error}</div>}{message && <div className="auth-alert success">{message}</div>}{mode === "login" && <div className="auth-choice"><DerivLoginButton/><div className="auth-divider"><span>OR</span></div><div className="auth-email-heading">Continue with Email</div></div>}<form action={action} className="auth-form">{showEmail && <label>Email address<input name="email" type="email" autoComplete="email" maxLength={254} required/></label>}{mode !== "forgot" && <label>{mode === "reset" ? "New password" : "Password"}<input name="password" type="password" autoComplete={mode === "login" ? "current-password" : "new-password"} minLength={mode === "login" ? 1 : 10} maxLength={128} required/></label>}<button className="auth-submit">{mode === "login" ? "Continue with Email" : mode === "signup" ? "Create account" : mode === "forgot" ? "Send reset link" : "Update password"}</button></form><div className="auth-links">{mode === "login" && <><Link href="/forgot-password">Forgot password?</Link><span>New here? <Link href="/signup">Create account</Link></span></>}{mode === "signup" && <span>Already registered? <Link href="/login">Sign in</Link></span>}{mode === "forgot" && <span>Remembered it? <Link href="/login">Back to sign in</Link></span>}{mode === "reset" && <span><Link href="/login">Return to sign in</Link></span>}</div></section><div className="auth-foot"><span>Protected personal account</span><span>Trading automation is not enabled</span></div></div></main>;
+}

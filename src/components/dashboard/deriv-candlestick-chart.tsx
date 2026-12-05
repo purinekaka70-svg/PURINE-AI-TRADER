@@ -1,0 +1,147 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+import type { CandlestickData, IChartApi, IPriceLine, ISeriesApi, SeriesMarker, Time } from "lightweight-charts";
+
+export type Candle = CandlestickData<Time>;
+export type ChartSignal = { id: string; direction: "RISE" | "FALL" | "WAIT"; evaluated_at: string };
+export type CandleTimeframe = 60 | 300 | 900 | 1800 | 3600;
+
+const timeframeLabels: Record<CandleTimeframe, string> = { 60: "1m", 300: "5m", 900: "15m", 1800: "30m", 3600: "1h" };
+
+type Props = {
+  symbol: string;
+  timeframe: CandleTimeframe;
+  onTimeframeChange: (timeframe: CandleTimeframe) => void;
+  candles: Candle[];
+  currentPrice: number | null;
+  signals: ChartSignal[];
+  loading: boolean;
+  error: string;
+  analysis: { direction: "RISE" | "FALL" | "WAIT"; risk: string; trendBps: number | null; momentumBps: number | null; support: number | null; resistance: number | null };
+};
+
+export function DerivCandlestickChart({ symbol, timeframe, onTimeframeChange, candles, currentPrice, signals, loading, error, analysis }: Props) {
+  const [chartError, setChartError] = useState("");
+  const hostRef = useRef<HTMLDivElement>(null);
+  const chartRef = useRef<IChartApi | null>(null);
+  const seriesRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
+  const appliedKeyRef = useRef("");
+  const previousRef = useRef<Candle[]>([]);
+  const markersRef = useRef<{ setMarkers: (markers: SeriesMarker<Time>[]) => void } | null>(null);
+  const currentPriceLineRef = useRef<IPriceLine | null>(null);
+  const analysisLinesRef = useRef<IPriceLine[]>([]);
+
+  useEffect(() => {
+    let disposed = false;
+    let resizeObserver: ResizeObserver | null = null;
+    setChartError("");
+    void import("lightweight-charts").then(({ createChart, CandlestickSeries, createSeriesMarkers }) => {
+      if (disposed || !hostRef.current) return;
+      const host = hostRef.current;
+      const chart = createChart(host, {
+        width: host.clientWidth,
+        height: Math.max(260, Math.min(480, Math.round(host.clientWidth * 0.54))),
+        layout: { background: { color: "#0c1116" }, textColor: "#83909b", attributionLogo: true },
+        grid: { vertLines: { color: "#1c2730" }, horzLines: { color: "#1c2730" } },
+        crosshair: { mode: 0, vertLine: { color: "#d6b568", labelBackgroundColor: "#8b6b2e" }, horzLine: { color: "#d6b568", labelBackgroundColor: "#8b6b2e" } },
+        rightPriceScale: { borderColor: "#26313a", autoScale: true },
+        timeScale: { borderColor: "#26313a", timeVisible: true, secondsVisible: timeframe === 60, rightOffset: 6, barSpacing: 8 },
+        handleScroll: { mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: false },
+        handleScale: { axisPressedMouseMove: true, mouseWheel: true, pinch: true },
+      });
+      const series = chart.addSeries(CandlestickSeries, {
+        upColor: "#28bd83", downColor: "#e35b5b", borderUpColor: "#28bd83", borderDownColor: "#e35b5b",
+        wickUpColor: "#28bd83", wickDownColor: "#e35b5b", priceLineVisible: true, lastValueVisible: true,
+      });
+      chartRef.current = chart;
+      seriesRef.current = series;
+      markersRef.current = createSeriesMarkers(series, []);
+      resizeObserver = new ResizeObserver(entries => {
+        const width = entries[0]?.contentRect.width;
+        if (width && chartRef.current) chartRef.current.applyOptions({ width, height: Math.max(260, Math.min(480, Math.round(width * 0.54))) });
+      });
+      resizeObserver.observe(host);
+    }).catch(() => { if (!disposed) setChartError("The interactive chart could not be initialized in this browser."); });
+    return () => { disposed = true; resizeObserver?.disconnect(); chartRef.current?.remove(); chartRef.current = null; seriesRef.current = null; markersRef.current = null; currentPriceLineRef.current = null; analysisLinesRef.current = []; previousRef.current = []; appliedKeyRef.current = ""; };
+  }, [timeframe]);
+
+  useEffect(() => {
+    const series = seriesRef.current;
+    if (!series) return;
+    const key = `${symbol}:${timeframe}`;
+    const previous = previousRef.current;
+    if (appliedKeyRef.current !== key) {
+      series.setData(candles);
+      appliedKeyRef.current = key;
+      previousRef.current = candles;
+      chartRef.current?.timeScale().fitContent();
+      return;
+    }
+    if (!candles.length) return;
+    if (previous.length === 0) {
+      series.setData(candles);
+      chartRef.current?.timeScale().fitContent();
+      previousRef.current = candles;
+      return;
+    }
+    if (candles.length < previous.length) {
+      series.setData(candles);
+    } else if (candles.length > previous.length) {
+      for (const candle of candles.slice(previous.length)) series.update(candle);
+    } else {
+      const latest = candles[candles.length - 1];
+      const before = previous[previous.length - 1];
+      if (!before || Number(latest.time) >= Number(before.time)) series.update(latest);
+    }
+    previousRef.current = candles;
+  }, [symbol, timeframe, candles]);
+
+  useEffect(() => {
+    const series = seriesRef.current;
+    if (!series) return;
+    if (currentPrice === null || !Number.isFinite(currentPrice)) {
+      if (currentPriceLineRef.current) series.removePriceLine(currentPriceLineRef.current);
+      currentPriceLineRef.current = null;
+    } else {
+      if (currentPriceLineRef.current) currentPriceLineRef.current.applyOptions({ price: currentPrice });
+      else currentPriceLineRef.current = series.createPriceLine({ price: currentPrice, color: "#d6b568", lineStyle: 2, lineWidth: 1, axisLabelVisible: true, title: "LIVE" });
+    }
+  }, [currentPrice]);
+
+  useEffect(() => {
+    const series = seriesRef.current;
+    if (!series) return;
+    for (const line of analysisLinesRef.current) series.removePriceLine(line);
+    analysisLinesRef.current = [];
+    if (analysis.support !== null) analysisLinesRef.current.push(series.createPriceLine({ price: analysis.support, color: "#5b9d8e", lineStyle: 2, lineWidth: 1, axisLabelVisible: true, title: "40-tick support" }));
+    if (analysis.resistance !== null) analysisLinesRef.current.push(series.createPriceLine({ price: analysis.resistance, color: "#bd8275", lineStyle: 2, lineWidth: 1, axisLabelVisible: true, title: "40-tick resistance" }));
+  }, [analysis.support, analysis.resistance, candles]);
+
+  useEffect(() => {
+    const byTime = new Map<number, Candle>();
+    for (const candle of candles) byTime.set(Number(candle.time), candle);
+    const markers: SeriesMarker<Time>[] = signals.flatMap(signal => {
+      if (signal.direction === "WAIT") return [];
+      const epoch = Math.floor(new Date(signal.evaluated_at).getTime() / 1000);
+      if (!Number.isFinite(epoch)) return [];
+      const bucket = Math.floor(epoch / timeframe) * timeframe;
+      const candle = byTime.get(bucket);
+      if (!candle) return [];
+      return [{ time: candle.time, position: signal.direction === "RISE" ? "belowBar" : "aboveBar", color: signal.direction === "RISE" ? "#28bd83" : "#e35b5b", shape: signal.direction === "RISE" ? "arrowUp" : "arrowDown", text: `AI ${signal.direction}` } as SeriesMarker<Time>];
+    });
+    markersRef.current?.setMarkers(markers.sort((a, b) => Number(a.time) - Number(b.time)));
+  }, [candles, signals, timeframe]);
+
+  return <div className="candle-chart-wrap">
+    <div className="candle-chart-toolbar">
+      <div className="candle-timeframes" aria-label="Chart timeframe">{(Object.keys(timeframeLabels).map(Number) as CandleTimeframe[]).map(value => <button key={value} type="button" className={timeframe === value ? "active" : ""} onClick={() => onTimeframeChange(value)}>{timeframeLabels[value]}</button>)}</div>
+      <span className="candle-chart-source">Deriv OHLC · {candles.length ? `${candles.length} bars` : "history loading"}</span>
+    </div>
+    <div className="candle-ai-strip"><b className={`candle-ai-direction ${analysis.direction.toLowerCase()}`}>AI {analysis.direction}</b><span>20-tick trend {analysis.trendBps === null ? "—" : `${analysis.trendBps.toFixed(2)} bps`}</span><span>5-tick momentum {analysis.momentumBps === null ? "—" : `${analysis.momentumBps.toFixed(2)} bps`}</span><span>Risk {analysis.risk}</span></div>
+    <div ref={hostRef} className="candlestick-chart" aria-label={`${symbol} ${timeframeLabels[timeframe]} candlestick chart`} />
+    {(loading || error || chartError) && <div className={`candle-chart-message ${error || chartError ? "error" : ""}`}>{error || chartError || `Loading ${timeframeLabels[timeframe]} OHLC history from Deriv…`}</div>}
+    {!loading && !error && !chartError && candles.length === 0 && <div className="candle-chart-message">No historical candles were returned for this market and timeframe.</div>}
+    <div className="candle-chart-credit">Charting by <a href="https://www.tradingview.com/" target="_blank" rel="noreferrer">TradingView Lightweight Charts™</a>. Prices and candles are supplied by Deriv.</div>
+  </div>;
+}

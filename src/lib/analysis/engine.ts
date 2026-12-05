@@ -7,7 +7,7 @@ export type Analysis = {
   direction: Direction; risk: "low" | "moderate" | "high" | "unassessed"; evidenceScore: number;
   trendBps: number | null; momentumBps: number | null; volatilityBps: number | null; volatilityRatio: number | null; anomalyZ: number | null;
   support: number | null; resistance: number | null; evidence: string[]; rejectionReasons: string[]; invalidation: string[];
-  emaFast: number | null; emaSlow: number | null; rsi14: number | null; atrPct: number | null; structure: string; candlePattern: string;
+  emaFast: number | null; emaSlow: number | null; ema50: number | null; macd: number | null; macdSignal: number | null; bollingerPosition: number | null; trendStrength: number | null; falseBreakout: boolean; rsi14: number | null; atrPct: number | null; structure: string; candlePattern: string;
   candleCount: number; tickActivity: number | null; historicalHourBps: number | null; historicalDayBps: number | null;
   explanation: string; monitorNext: string;
 };
@@ -15,6 +15,12 @@ const mean = (a: number[]) => a.length ? a.reduce((s, n) => s + n, 0) / a.length
 const sd = (a: number[]) => { const m = mean(a); return Math.sqrt(mean(a.map(x => (x - m) ** 2))); };
 const bps = (a: number, b: number) => a > 0 && Number.isFinite(b) ? (b / a - 1) * 10000 : null;
 function ema(values: number[], period: number) { const alpha = 2 / (period + 1); return values.slice(1).reduce((v, x) => alpha * x + (1 - alpha) * v, values[0] ?? 0); }
+function emaValues(values: number[], period: number) {
+  if (!values.length) return [];
+  const alpha = 2 / (period + 1), result = [values[0]];
+  for (const value of values.slice(1)) result.push(alpha * value + (1 - alpha) * result.at(-1)!);
+  return result;
+}
 function rsi(values: number[]) {
   if (values.length < 15) return null;
   const changes = values.slice(-15).slice(1).map((x, i) => x - values.slice(-15)[i]);
@@ -36,6 +42,15 @@ export function analyzeMarketData(input: { ticks: TickObservation[]; candles: Ca
   const anomalyZ = returns.length >= 12 && sd(returns.slice(0,-1))>0 ? (returns.at(-1)!-mean(returns.slice(0,-1)))/sd(returns.slice(0,-1)) : null;
   const candles = validCandles(input.candles), closes = candles.map(c=>c.close);
   const emaFast = closes.length>=9 ? ema(closes.slice(-60),9) : null, emaSlow = closes.length>=21 ? ema(closes.slice(-60),21) : null;
+  const ema50 = closes.length>=50 ? ema(closes.slice(-150),50) : null;
+  const recentCloses = closes.slice(-100), fastMacd = emaValues(recentCloses,12), slowMacd = emaValues(recentCloses,26);
+  const macdValues = fastMacd.map((value,index)=>value-slowMacd[index]);
+  const macd = recentCloses.length >= 26 ? macdValues.at(-1)! : null;
+  const macdSignal = macdValues.length >= 34 ? ema(macdValues.slice(-40),9) : null;
+  const band = closes.slice(-20), bandMean = band.length === 20 ? mean(band) : null;
+  const bandDeviation = bandMean === null ? null : sd(band);
+  const bollingerPosition = bandMean === null || !bandDeviation ? null : (closes.at(-1)! - (bandMean - 2 * bandDeviation)) / (4 * bandDeviation);
+  const trendStrength = closes.length >= 21 ? Math.abs(closes.at(-1)! / closes.at(-21)! - 1) * 100 : null;
   const rsi14 = rsi(closes);
   const ranges = candles.slice(1).map((c,i)=>Math.max(c.high-c.low,Math.abs(c.high-candles[i].close),Math.abs(c.low-candles[i].close)));
   const atr = ranges.length>=14 ? mean(ranges.slice(-14)) : null, atrPct = atr!==null&&closes.at(-1)!>0 ? atr/closes.at(-1)!*100 : null;
@@ -43,12 +58,18 @@ export function analyzeMarketData(input: { ticks: TickObservation[]; candles: Ca
   const body = last ? Math.abs(last.close-last.open) : 0, span = last ? last.high-last.low : 0;
   const candlePattern = !last ? "unavailable" : span===0 || body/span<0.12 ? "small-body / indecision" : prev && last.close>last.open && prev.close<prev.open && last.close>=prev.open && last.open<=prev.close ? "bullish engulfing" : prev && last.close<last.open && prev.close>prev.open && last.open>=prev.close && last.close<=prev.open ? "bearish engulfing" : last.close>last.open ? "bullish close" : "bearish close";
   const structure = candles.length<6 ? "insufficient history" : candles.slice(-6).at(-1)!.high>Math.max(...candles.slice(-6,-1).map(c=>c.high)) ? "higher-high breakout" : candles.slice(-6).at(-1)!.low<Math.min(...candles.slice(-6,-1).map(c=>c.low)) ? "lower-low breakdown" : "range / mixed";
+  const previousWindow = candles.slice(-8,-2);
+  const falseBreakout = candles.length >= 8 && ((candles.at(-2)!.close > Math.max(...previousWindow.map(c=>c.high)) && last!.close < candles.at(-2)!.close)
+    || (candles.at(-2)!.close < Math.min(...previousWindow.map(c=>c.low)) && last!.close > candles.at(-2)!.close));
   const historicalTicks=(input.historicalTicks??[]).filter(t=>Number.isFinite(t.quote)&&t.quote>0).sort((a,b)=>a.epoch-b.epoch);
   const histAt=(age:number)=>{const now=ticks.at(-1)?.epoch??0,target=now-age,old=historicalTicks.filter(t=>t.epoch<=target).at(-1),current=historicalTicks.filter(t=>t.epoch<=now).at(-1);return old&&current&&target-old.epoch<=120&&now-current.epoch<=60?bps(old.quote,current.quote):null;};
   const historicalHourBps=histAt(3600), historicalDayBps=histAt(86400);
   const evidence:string[]=[], rejectionReasons:string[]=[];
   if(trendBps!==null&&Math.abs(trendBps)>0)evidence.push(`Recent 20-tick movement ${trendBps.toFixed(2)} bps.`);
   if(emaFast!==null&&emaSlow!==null)evidence.push(`Candle EMA(9/21): ${emaFast>emaSlow?"fast above slow":"fast below slow"}.`);
+  if(ema50!==null)evidence.push(`EMA(50): ${closes.at(-1)!>ema50?"price above":"price below"} the long trend average.`);
+  if(macd!==null&&macdSignal!==null)evidence.push(`MACD ${macd>=macdSignal?"above":"below"} its signal line.`);
+  if(bollingerPosition!==null)evidence.push(`Bollinger position ${(bollingerPosition*100).toFixed(0)}% through the 20-candle band.`);
   if(rsi14!==null)evidence.push(`14-candle RSI ${rsi14.toFixed(1)}.`);
   if(candlePattern!=="unavailable")evidence.push(`Latest candle: ${candlePattern}.`);
   if(structure!=="insufficient history")evidence.push(`Price structure: ${structure}.`);
@@ -67,6 +88,10 @@ export function analyzeMarketData(input: { ticks: TickObservation[]; candles: Ca
   if(historicalDayBps!==null&&Math.sign(historicalDayBps)!==signs[0])reasons.push("Stored one-day price movement conflicts with the short-term direction.");
   if(rsi14!==null&&((signs[0]>0&&rsi14>=75)||(signs[0]<0&&rsi14<=25)))reasons.push("RSI is in an extreme zone against a fresh entry.");
   if(structure==="range / mixed")reasons.push("Recent candle structure has no clear breakout or breakdown.");
+  if(falseBreakout)reasons.push("A breakout attempt was rejected by the latest candle; wait for confirmation.");
+  if(ema50!==null&&emaSlow!==null&&emaFast!==null&&Math.sign(emaSlow-ema50)!==Math.sign(emaFast-emaSlow))reasons.push("Short and long candle trend averages disagree.");
+  if(macd!==null&&macdSignal!==null&&Math.sign(macd-macdSignal)!==signs[0])reasons.push("MACD momentum does not confirm the tick direction.");
+  if(bollingerPosition!==null&&((signs[0]>0&&bollingerPosition>0.98)||(signs[0]<0&&bollingerPosition<0.02)))evidence.push("Price is extended beyond the outer Bollinger band; monitor for a pullback.");
   if(!reasons.length&&ticks.length>=40&&candles.length>=30&&aligned){
     if(signs[0]>0&&structure==="higher-high breakout"&&rsi14!==null&&rsi14<75) evidence.push("Trend and candle structure agree on upward pressure.");
     else if(signs[0]<0&&structure==="lower-low breakdown"&&rsi14!==null&&rsi14>25) evidence.push("Trend and candle structure agree on downward pressure.");
@@ -76,7 +101,7 @@ export function analyzeMarketData(input: { ticks: TickObservation[]; candles: Ca
   const confirmed=reasons.length===0, direction:Direction=confirmed?(signs[0]>0?"RISE":"FALL"):"WAIT";
   const risk:Analysis["risk"]=ticks.length<40||candles.length<30?"unassessed":(volatilityRatio!==null&&volatilityRatio>=2||Math.abs(anomalyZ??0)>=2.5|| (atrPct??0)>.6)?"high":reasons.length?"moderate":"low";
   const score=Math.min(90, evidence.length*12+(aligned?18:0)+(structure!=="range / mixed"&&structure!=="insufficient history"?12:0));
-  return {direction,risk,evidenceScore:score,trendBps,momentumBps,volatilityBps,volatilityRatio,anomalyZ,support:quotes.length>=40?Math.min(...quotes.slice(-40)):null,resistance:quotes.length>=40?Math.max(...quotes.slice(-40)):null,evidence,rejectionReasons,invalidation:confirmed?[`Reassess if price closes back through the latest ${direction==="RISE"?"higher-high":"lower-low"} structure.`,`Reassess if EMA(9) crosses EMA(21) against ${direction.toLowerCase()} direction.`]:[],emaFast,emaSlow,rsi14,atrPct,structure,candlePattern,candleCount:candles.length,tickActivity:ticks.length>=2?(ticks.at(-1)!.epoch-ticks[0].epoch)/Math.max(1,ticks.length-1):null,historicalHourBps,historicalDayBps,explanation:confirmed?`A rule-based ${direction.toLowerCase()} setup meets the current tick, candle trend, and structure checks. This is an uncalibrated observation, not a probability.`:`WAIT because ${reasons.join(" ")}`,monitorNext:"Wait for the next candle close and re-evaluate; no order is placed."};
+  return {direction,risk,evidenceScore:score,trendBps,momentumBps,volatilityBps,volatilityRatio,anomalyZ,support:quotes.length>=40?Math.min(...quotes.slice(-40)):null,resistance:quotes.length>=40?Math.max(...quotes.slice(-40)):null,evidence,rejectionReasons,invalidation:confirmed?[`Reassess if price closes back through the latest ${direction==="RISE"?"higher-high":"lower-low"} structure.`,`Reassess if EMA(9) crosses EMA(21) against ${direction.toLowerCase()} direction.`]:[],emaFast,emaSlow,ema50,macd,macdSignal,bollingerPosition,trendStrength,falseBreakout,rsi14,atrPct,structure,candlePattern,candleCount:candles.length,tickActivity:ticks.length>=2?(ticks.at(-1)!.epoch-ticks[0].epoch)/Math.max(1,ticks.length-1):null,historicalHourBps,historicalDayBps,explanation:confirmed?`A rule-based ${direction.toLowerCase()} setup meets the current tick, candle trend, and structure checks. This is an uncalibrated observation, not a probability.`:`WAIT because ${reasons.join(" ")}`,monitorNext:"Wait for the next candle close and re-evaluate; no order is placed."};
 }
 export function analyzeTicks(quotes:number[],config:RuleConfig=DEFAULT_RULE_CONFIG):Analysis {
   const now=Math.floor(Date.now()/1000), ticks=quotes.slice(-120).map((quote,i)=>({quote,epoch:now-quotes.length+i}));

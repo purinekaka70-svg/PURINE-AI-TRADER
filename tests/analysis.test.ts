@@ -32,6 +32,7 @@ test("analysis reports real candle indicators and never labels the score a proba
   const result = analyzeMarketData({ ticks, candles });
   assert.equal(result.candleCount, 50);
   assert.ok(result.emaFast !== null && result.emaSlow !== null);
+  assert.ok(result.ema50 !== null && result.macd !== null && result.macdSignal !== null && result.bollingerPosition !== null);
   assert.ok(result.rsi14 !== null);
   assert.ok(result.atrPct !== null);
   assert.equal(typeof result.explanation, "string");
@@ -206,8 +207,9 @@ test("screen observation requires consent, stays transient, cross-checks the cen
   assert.match(terminal, /setTimeout\(\(\) => void captureVisualFrame\(\), 15_000\)/);
   assert.match(route, /getClaims\(\)/);
   assert.match(route, /store: false/);
-  assert.match(route, /fetchDerivMarketData\(expectedSymbol, expectedTimeframe\)/);
-  assert.match(route, /analyzeMarketData\(\{ ticks: marketData\.ticks, candles: marketData\.candles, historicalTicks \}\)/);
+  assert.match(route, /fetchDerivMultiTimeframeData\(expectedSymbol, \[60, 300, 900, 3600, expectedTimeframe\]\)/);
+  assert.match(route, /analyzeAcrossTimeframes\(/);
+  assert.match(route, /analyzeAcrossTimeframes\(\{ ticks: marketData\.ticks, candlesByTimeframe: marketData\.candlesByTimeframe, primaryTimeframe: expectedTimeframe, historicalTicks \}\)/);
   for (const gate of ["expectedSymbol", "expectedTimeframe", "expectedStake", "expectedCurrency", "expectedAccountMode", "visiblePrice", "chartTrend", "candlePattern"]) assert.ok(route.includes(gate), `missing visual/API verification: ${gate}`);
   assert.match(route, /createCentralDecision\(/);
   assert.match(route, /verifyVisualMarket\(/);
@@ -249,6 +251,12 @@ test("central decision forces WAIT on unknown or conflicting verification and ca
   assert.equal(unknown.priorPerformance.verifiedDemoContracts, 4);
   const conflict = createCentralDecision({ ...base, apiVerification: "DISAGREEMENT", visualVerification: "VERIFIED" });
   assert.equal(conflict.direction, "WAIT");
+  const timeframeConflict = createCentralDecision({ ...base, apiVerification: "VERIFIED", visualVerification: "NOT_SHARED", timeframeConfirmation: { status: "CONFLICT", alignedTimeframes: [300], conflictTimeframes: [900], unavailableTimeframes: [3600] } });
+  assert.equal(timeframeConflict.direction, "WAIT");
+  assert.equal(timeframeConflict.contractParameters, null);
+  assert.ok(timeframeConflict.rejectionReasons.some(reason => reason.includes("Higher-timeframe")));
+  const timeframeUnknown = createCentralDecision({ ...base, apiVerification: "VERIFIED", visualVerification: "NOT_SHARED", timeframeConfirmation: { status: "INSUFFICIENT", alignedTimeframes: [], conflictTimeframes: [], unavailableTimeframes: [300, 900, 3600] } });
+  assert.equal(timeframeUnknown.direction, "WAIT");
 });
 
 test("visual checks distinguish uncertain readings from verified mismatches", () => {

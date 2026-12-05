@@ -1,10 +1,10 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { createClient } from "@/lib/supabase/server";
-import { analyzeMarketData } from "@/lib/analysis/engine";
+import { analyzeAcrossTimeframes } from "@/lib/analysis/central-engine";
 import { createCentralDecision } from "@/lib/analysis/decision";
 import { verifyVisualMarket } from "@/lib/analysis/visual-verification";
-import { fetchDerivMarketData } from "@/lib/deriv/public-market";
+import { fetchDerivMultiTimeframeData } from "@/lib/deriv/public-market";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 30;
@@ -88,22 +88,25 @@ export async function POST(request: Request) {
   try { visual = visualSchema.parse(JSON.parse(payload.output_text)); }
   catch { return NextResponse.json({ error: "Visual analysis was incomplete or uncertain. Decision remains WAIT." }, { status: 422 }); }
 
-  let marketData: Awaited<ReturnType<typeof fetchDerivMarketData>> | null = null;
-  let analysis = analyzeMarketData({ ticks: [], candles: [] });
+  let marketData: Awaited<ReturnType<typeof fetchDerivMultiTimeframeData>> | null = null;
+  let central = analyzeAcrossTimeframes({ ticks: [], candlesByTimeframe: {}, primaryTimeframe: expectedTimeframe });
+  let analysis = central.analysis;
   let apiFresh = false;
   try {
-    marketData = await fetchDerivMarketData(expectedSymbol, expectedTimeframe);
+    marketData = await fetchDerivMultiTimeframeData(expectedSymbol, [60, 300, 900, 3600, expectedTimeframe]);
+    const candles = marketData.candlesByTimeframe[expectedTimeframe] ?? [];
     const nowEpoch = Math.floor(Date.now() / 1000);
     const latest = marketData.ticks.at(-1);
-    const latestCandle = marketData.candles.at(-1);
-    apiFresh = marketData.ticks.length >= 40 && marketData.candles.length >= 30 && Boolean(latest && latestCandle)
+    const latestCandle = candles.at(-1);
+    apiFresh = marketData.ticks.length >= 40 && candles.length >= 30 && Boolean(latest && latestCandle)
       && nowEpoch - latest!.epoch <= 30 && latest!.epoch <= nowEpoch + 5
       && nowEpoch - latestCandle!.epoch <= expectedTimeframe * 2 + 60 && latestCandle!.epoch <= nowEpoch + 5;
     if (apiFresh && latest) {
       const historic = await Promise.all([3600, 86_400].map(age => supabase.from("market_snapshots").select("price,observed_at").eq("user_id", userId).eq("market_symbol", expectedSymbol).eq("source", "deriv_server_verified").lte("observed_at", new Date((latest.epoch - age) * 1000).toISOString()).order("observed_at", { ascending: false }).limit(1).maybeSingle()));
       const historicalTicks = historic.flatMap(row => row.data ? [{ quote: Number(row.data.price), epoch: Math.floor(new Date(row.data.observed_at).getTime() / 1000) }] : []);
       historicalTicks.push(latest);
-      analysis = analyzeMarketData({ ticks: marketData.ticks, candles: marketData.candles, historicalTicks });
+      central = analyzeAcrossTimeframes({ ticks: marketData.ticks, candlesByTimeframe: marketData.candlesByTimeframe, primaryTimeframe: expectedTimeframe, historicalTicks });
+      analysis = central.analysis;
     }
   } catch { marketData = null; }
 
@@ -112,7 +115,7 @@ export async function POST(request: Request) {
     apiPrice: apiFresh ? marketData?.ticks.at(-1)?.quote ?? null : null,
     apiDirection: analysis.direction,
   });
-  const strategyVersion = "rule-engine-v1";
+  const strategyVersion = "central-engine-v2";
   const [signalPerformanceResult, learningResult, riskResult] = await Promise.all([
     supabase.rpc("get_signal_performance", { p_market_symbol: expectedSymbol }),
     supabase.rpc("get_strategy_learning_performance", { p_market_symbol: expectedSymbol }),
@@ -128,6 +131,7 @@ export async function POST(request: Request) {
     analysis, market: expectedSymbol, timeframeSeconds: expectedTimeframe,
     evaluatedAt: observedAt.toISOString(), expiresAt: new Date(observedAt.getTime() + 40_000).toISOString(),
     apiVerification: verified.apiVerification, visualVerification: verified.visualVerification, verificationReasons: verified.reasons,
+    timeframeConfirmation: central.timeframeConfirmation,
     performance: {
       availability: performanceAvailable ? "VERIFIED" : "UNKNOWN",
       resolvedDirectionalSignals: Number(signalPerformance?.resolved_directional_signals ?? 0),
@@ -157,8 +161,9 @@ export async function POST(request: Request) {
     visualVerification: verified.visualVerification,
     apiVerification: verified.apiVerification,
     overallVerification: verified.overallVerification,
-    api: apiFresh && marketData ? { symbol: expectedSymbol, timeframeSeconds: expectedTimeframe, latestPrice: marketData.ticks.at(-1)?.quote ?? null, latestTickEpoch: marketData.ticks.at(-1)?.epoch ?? null, candleCount: marketData.candles.length } : null,
+    api: apiFresh && marketData ? { symbol: expectedSymbol, timeframeSeconds: expectedTimeframe, latestPrice: marketData.ticks.at(-1)?.quote ?? null, latestTickEpoch: marketData.ticks.at(-1)?.epoch ?? null, candleCount: marketData.candlesByTimeframe[expectedTimeframe]?.length ?? 0 } : null,
     analysis: { direction: analysis.direction, risk: analysis.risk, evidence: analysis.evidence, rejectionReasons: analysis.rejectionReasons },
+    timeframeConfirmation: central.timeframeConfirmation,
     executionAllowed: false,
   }, { headers: { "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff" } });
 }

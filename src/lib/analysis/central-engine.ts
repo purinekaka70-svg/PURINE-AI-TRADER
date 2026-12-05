@@ -1,0 +1,29 @@
+import { analyzeMarketData, type Analysis, type CandleObservation, type TickObservation } from "@/lib/analysis/engine";
+import type { TimeframeConfirmation } from "@/lib/analysis/decision";
+
+export function analyzeAcrossTimeframes(input: {
+  ticks: TickObservation[];
+  candlesByTimeframe: Record<number, CandleObservation[]>;
+  primaryTimeframe: number;
+  historicalTicks?: TickObservation[];
+}) {
+  const timeframeAnalyses = Object.entries(input.candlesByTimeframe).map(([timeframe, candles]) => ({
+    timeframeSeconds: Number(timeframe),
+    analysis: analyzeMarketData({ ticks: input.ticks, candles, ...(Number(timeframe) === input.primaryTimeframe ? { historicalTicks: input.historicalTicks } : {}) }),
+  }));
+  const analysis = timeframeAnalyses.find(item => item.timeframeSeconds === input.primaryTimeframe)?.analysis ?? analyzeMarketData({ ticks: input.ticks, candles: [] });
+  const trends = timeframeAnalyses.filter(item => item.timeframeSeconds !== input.primaryTimeframe).flatMap(item => {
+    const { emaFast, emaSlow, ema50, macd, macdSignal } = item.analysis;
+    if (emaFast === null || emaSlow === null || ema50 === null || macd === null || macdSignal === null) return [];
+    const rise = emaFast > emaSlow && emaSlow > ema50 && macd > macdSignal;
+    const fall = emaFast < emaSlow && emaSlow < ema50 && macd < macdSignal;
+    return rise || fall ? [{ timeframeSeconds: item.timeframeSeconds, direction: rise ? "RISE" as const : "FALL" as const }] : [];
+  });
+  const alignedTimeframes = trends.filter(item => item.direction === analysis.direction).map(item => item.timeframeSeconds);
+  const conflictTimeframes = trends.filter(item => item.direction !== analysis.direction).map(item => item.timeframeSeconds);
+  const unavailableTimeframes = Object.keys(input.candlesByTimeframe).map(Number).filter(value => value !== input.primaryTimeframe && !trends.some(item => item.timeframeSeconds === value));
+  const timeframeConfirmation: TimeframeConfirmation = analysis.direction === "WAIT" || conflictTimeframes.length
+    ? { status: conflictTimeframes.length ? "CONFLICT" : "INSUFFICIENT", alignedTimeframes, conflictTimeframes, unavailableTimeframes }
+    : { status: alignedTimeframes.length >= 2 ? "ALIGNED" : "INSUFFICIENT", alignedTimeframes, conflictTimeframes, unavailableTimeframes };
+  return { analysis, timeframeAnalyses, timeframeConfirmation };
+}

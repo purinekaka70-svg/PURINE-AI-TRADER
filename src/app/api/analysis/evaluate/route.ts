@@ -1,10 +1,10 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { analyzeMarketData } from "@/lib/analysis/engine";
+import { analyzeAcrossTimeframes } from "@/lib/analysis/central-engine";
 import { createCentralDecision } from "@/lib/analysis/decision";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { fetchDerivMarketData } from "@/lib/deriv/public-market";
+import { fetchDerivMultiTimeframeData } from "@/lib/deriv/public-market";
 
 export const dynamic = "force-dynamic";
 const payloadSchema = z.object({
@@ -28,13 +28,15 @@ export async function POST(request: Request) {
   if (!parsed.success) return NextResponse.json({ error: "Invalid analysis request." }, { status: 400 });
   let admin;
   try { admin = createAdminClient(); } catch { return NextResponse.json({ error: "Trusted server-side Supabase credentials are required to store verified analysis." }, { status: 503 }); }
-  let marketData: Awaited<ReturnType<typeof fetchDerivMarketData>>;
-  try { marketData = await fetchDerivMarketData(parsed.data.symbol, parsed.data.timeframe); }
+  const timeframes = [...new Set([60, 300, 900, 3600, parsed.data.timeframe])];
+  let marketData: Awaited<ReturnType<typeof fetchDerivMultiTimeframeData>>;
+  try { marketData = await fetchDerivMultiTimeframeData(parsed.data.symbol, timeframes); }
   catch { return NextResponse.json({ error: "Deriv market data could not be verified. Analysis was not created." }, { status: 502 }); }
   const now = Math.floor(Date.now() / 1000);
-  if (marketData.ticks.length < 40 || marketData.candles.length < 30) return NextResponse.json({ error: "Deriv has not provided enough current tick and candle history for analysis." }, { status: 422 });
+  const candles = marketData.candlesByTimeframe[parsed.data.timeframe] ?? [];
+  if (marketData.ticks.length < 40 || candles.length < 30) return NextResponse.json({ error: "Deriv has not provided enough current tick and candle history for analysis." }, { status: 422 });
   const latest = marketData.ticks.at(-1)!;
-  const latestCandle = marketData.candles.at(-1)!;
+  const latestCandle = candles.at(-1)!;
   if (now - latest.epoch > 30 || latest.epoch > now + 5 || now - latestCandle.epoch > parsed.data.timeframe * 2 + 60 || latestCandle.epoch > now + 5) return NextResponse.json({ error: "Deriv market data is stale. Wait for a current quote and candle before analysis." }, { status: 422 });
   const evaluatedAt = new Date(latest.epoch * 1000).toISOString();
   const tickRows = marketData.ticks.map(tick => ({ user_id: subject, market_symbol: parsed.data.symbol, observed_at: new Date(tick.epoch * 1000).toISOString(), price: tick.quote, source: "deriv_server_verified" }));
@@ -44,14 +46,14 @@ export async function POST(request: Request) {
   if (entrySaveError) return NextResponse.json({ error: "The signal entry observation could not be saved." }, { status: 503 });
   const { data: entryObservation, error: entryLookupError } = await admin.from("market_snapshots").select("observation_seq").eq("user_id", subject).eq("market_symbol", parsed.data.symbol).eq("observed_at", evaluatedAt).eq("price", latest.quote).eq("source", "deriv_server_verified").order("observation_seq", { ascending: true }).limit(1).maybeSingle();
   if (entryLookupError || entryObservation?.observation_seq == null) return NextResponse.json({ error: "The signal entry observation could not be verified." }, { status: 503 });
-  const candlesToStore = marketData.candles.map(c => ({ user_id: subject, market_symbol: parsed.data.symbol, timeframe_seconds: parsed.data.timeframe, candle_epoch: c.epoch, open: c.open, high: c.high, low: c.low, close: c.close, data_verified: true }));
+  const candlesToStore = Object.entries(marketData.candlesByTimeframe).flatMap(([timeframe, series]) => series.map(c => ({ user_id: subject, market_symbol: parsed.data.symbol, timeframe_seconds: Number(timeframe), candle_epoch: c.epoch, open: c.open, high: c.high, low: c.low, close: c.close, data_verified: true })));
   const { error: candleSaveError } = await admin.from("market_candles").upsert(candlesToStore, { onConflict: "user_id,market_symbol,timeframe_seconds,candle_epoch" });
   if (candleSaveError) return NextResponse.json({ error: "Verified Deriv candles could not be stored." }, { status: 503 });
   const historyLookups = await Promise.all([3600, 86400].map(age => admin.from("market_snapshots").select("price,observed_at").eq("user_id", subject).eq("market_symbol", parsed.data.symbol).eq("source", "deriv_server_verified").lte("observed_at", new Date((latest.epoch - age) * 1000).toISOString()).order("observed_at", { ascending: false }).order("observation_seq", { ascending: false }).limit(1).maybeSingle()));
   const historicalTicks = historyLookups.flatMap(result => result.data ? [{ quote: Number(result.data.price), epoch: Math.floor(new Date(result.data.observed_at).getTime() / 1000) }] : []);
   historicalTicks.push(latest);
-  const analysis = analyzeMarketData({ ticks: marketData.ticks, candles: marketData.candles, historicalTicks });
-  const strategyVersion = "rule-engine-v1";
+  const { analysis, timeframeAnalyses, timeframeConfirmation } = analyzeAcrossTimeframes({ ticks: marketData.ticks, candlesByTimeframe: marketData.candlesByTimeframe, primaryTimeframe: parsed.data.timeframe, historicalTicks });
+  const strategyVersion = "central-engine-v2";
   const [signalPerformanceResult, learningResult, riskResult] = await Promise.all([
     supabase.rpc("get_signal_performance", { p_market_symbol: parsed.data.symbol }),
     supabase.rpc("get_strategy_learning_performance", { p_market_symbol: parsed.data.symbol }),
@@ -59,7 +61,7 @@ export async function POST(request: Request) {
   ]);
   const signalPerformance = Array.isArray(signalPerformanceResult.data) ? signalPerformanceResult.data[0] : null;
   const learningRows = Array.isArray(learningResult.data) ? learningResult.data : [];
-  const learned = learningRows.find((item: Record<string, unknown>) => item.market_symbol === parsed.data.symbol && item.timeframe_seconds === parsed.data.timeframe && item.strategy_version === strategyVersion) as Record<string, unknown> | undefined;
+    const learned = learningRows.find((item: Record<string, unknown>) => item.market_symbol === parsed.data.symbol && item.timeframe_seconds === parsed.data.timeframe && item.strategy_version === strategyVersion) as Record<string, unknown> | undefined;
   const performanceAvailable = !signalPerformanceResult.error && !learningResult.error;
   const risk = riskResult.data;
   const decision = createCentralDecision({
@@ -70,6 +72,7 @@ export async function POST(request: Request) {
     expiresAt: new Date((latest.epoch + 45) * 1000).toISOString(),
     apiVerification: "VERIFIED",
     visualVerification: "NOT_SHARED",
+    timeframeConfirmation,
     performance: {
       availability: performanceAvailable ? "VERIFIED" : "UNKNOWN",
       resolvedDirectionalSignals: Number(signalPerformance?.resolved_directional_signals ?? 0),
@@ -127,5 +130,5 @@ export async function POST(request: Request) {
     const { data: recent } = await admin.from("risk_events").select("id").eq("user_id", subject).eq("market_symbol", parsed.data.symbol).eq("event_type", event.eventType).gte("created_at", since).limit(1);
     if (!recent?.length) await admin.from("risk_events").insert({ user_id: subject, market_symbol: parsed.data.symbol, severity: event.severity, event_type: event.eventType, details: event.details });
   }
-  return NextResponse.json({ analysis, decision, signalRecorded: Boolean(data?.id), signalId: data?.id ?? null }, { headers: { "Cache-Control": "private, no-store" } });
+  return NextResponse.json({ analysis, decision, timeframeAnalyses: timeframeAnalyses.map(item => ({ timeframeSeconds: item.timeframeSeconds, ema9: item.analysis.emaFast, ema21: item.analysis.emaSlow, ema50: item.analysis.ema50, macd: item.analysis.macd, macdSignal: item.analysis.macdSignal, structure: item.analysis.structure })), timeframeConfirmation, signalRecorded: Boolean(data?.id), signalId: data?.id ?? null }, { headers: { "Cache-Control": "private, no-store" } });
 }

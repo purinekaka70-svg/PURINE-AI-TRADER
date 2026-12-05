@@ -44,13 +44,17 @@ export async function resolveDerivIdentity(accounts: VerifiedDerivAccount[], pre
 
   const { data: resolvedUserId, error: resolveError } = await admin.rpc("resolve_deriv_identity", {
     p_provider_subjects: subjects,
-    p_preferred_user_id: preferredUserId ?? null,
+    // Older installs may have a verified broker connection without a row in
+    // external_identities. Treat that server-side mapping as the preferred
+    // identity so the migration RPC can atomically backfill it.
+    p_preferred_user_id: preferredUserId ?? mappedUsers[0] ?? null,
     p_candidate_user_id: candidateUserId,
   });
   if (resolveError || typeof resolvedUserId !== "string") {
     if (candidateUserId) await admin.auth.admin.deleteUser(candidateUserId);
+    console.error("deriv_identity_mapping_rpc_failed", { code: resolveError?.code, message: resolveError?.message });
     if (resolveError?.code === "23505") throw new DerivIdentityError("This Deriv identity is already attached to another PURINE AI user. No account was reassigned.");
-    throw new DerivIdentityError("Deriv identity could not be mapped securely. Apply the unified identity migration.");
+    throw new DerivIdentityError("Deriv identity mapping could not be completed. Try again shortly.");
   }
   if (candidateUserId && resolvedUserId !== candidateUserId) {
     await admin.auth.admin.deleteUser(candidateUserId);

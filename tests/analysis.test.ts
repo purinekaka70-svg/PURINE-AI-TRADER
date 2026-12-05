@@ -136,3 +136,8 @@ test("Deriv OAuth rejects a PAT-as-client-ID and checks the exact deployed callb
   assert.match(oauth, /callback\.origin !== origin/);
   assert.match(oauth, /https:\/\/auth\.deriv\.com\/oauth2\/auth/);
 });
+
+test("Deriv login backfills legacy broker mappings through the identity migration RPC", () => {
+  const identity = readFileSync(join(process.cwd(), "src/lib/deriv/identity.ts"), "utf8");
+  assert.match(identity, /p_preferred_user_id: preferredUserId \?\? mappedUsers\[0\] \?\? null/);
+});

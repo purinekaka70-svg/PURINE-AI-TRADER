@@ -106,8 +106,8 @@ begin
   return v_id;
 end;
 $$;
-revoke all on function public.reserve_deriv_demo_contract(uuid,uuid,text,text,text,text,integer,numeric,text,numeric,numeric,numeric,bigint,jsonb,jsonb) from public,anon,authenticated;
-grant execute on function public.reserve_deriv_demo_contract(uuid,uuid,text,text,text,text,integer,numeric,text,numeric,numeric,numeric,bigint,jsonb,jsonb) to service_role;
+revoke all on function public.reserve_deriv_demo_contract(uuid,uuid,text,text,text,integer,numeric,text,numeric,numeric,numeric,bigint,jsonb,jsonb) from public,anon,authenticated;
+grant execute on function public.reserve_deriv_demo_contract(uuid,uuid,text,text,text,integer,numeric,text,numeric,numeric,numeric,bigint,jsonb,jsonb) to service_role;
 
 create or replace function public.finish_deriv_demo_purchase(p_trade_id uuid,p_contract_id bigint,p_buy_price numeric,p_payout numeric,p_buy_response jsonb)
 returns boolean language plpgsql security definer set search_path=pg_catalog,public,pg_temp as $$

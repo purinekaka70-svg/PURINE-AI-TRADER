@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { analyzeMarketData } from "@/lib/analysis/engine";
+import { createCentralDecision } from "@/lib/analysis/decision";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { fetchDerivMarketData } from "@/lib/deriv/public-market";
@@ -49,11 +50,49 @@ export async function POST(request: Request) {
   const historicalTicks = historyLookups.flatMap(result => result.data ? [{ quote: Number(result.data.price), epoch: Math.floor(new Date(result.data.observed_at).getTime() / 1000) }] : []);
   historicalTicks.push(latest);
   const analysis = analyzeMarketData({ ticks: marketData.ticks, candles: marketData.candles, historicalTicks });
+  const strategyVersion = "rule-engine-v1";
+  const [signalPerformanceResult, learningResult, riskResult] = await Promise.all([
+    supabase.rpc("get_signal_performance", { p_market_symbol: parsed.data.symbol }),
+    supabase.rpc("get_strategy_learning_performance", { p_market_symbol: parsed.data.symbol }),
+    supabase.from("deriv_demo_risk_settings").select("trading_enabled,emergency_stop,max_stake,daily_loss_limit,max_open_contracts").eq("user_id", subject).maybeSingle(),
+  ]);
+  const signalPerformance = Array.isArray(signalPerformanceResult.data) ? signalPerformanceResult.data[0] : null;
+  const learningRows = Array.isArray(learningResult.data) ? learningResult.data : [];
+  const learned = learningRows.find((item: Record<string, unknown>) => item.market_symbol === parsed.data.symbol && item.timeframe_seconds === parsed.data.timeframe && item.strategy_version === strategyVersion) as Record<string, unknown> | undefined;
+  const performanceAvailable = !signalPerformanceResult.error && !learningResult.error;
+  const risk = riskResult.data;
+  const decision = createCentralDecision({
+    analysis,
+    market: parsed.data.symbol,
+    timeframeSeconds: parsed.data.timeframe,
+    evaluatedAt,
+    expiresAt: new Date((latest.epoch + 45) * 1000).toISOString(),
+    apiVerification: "VERIFIED",
+    visualVerification: "NOT_SHARED",
+    performance: {
+      availability: performanceAvailable ? "VERIFIED" : "UNKNOWN",
+      resolvedDirectionalSignals: Number(signalPerformance?.resolved_directional_signals ?? 0),
+      correctDirectionalSignals: Number(signalPerformance?.correct_directional_signals ?? 0),
+      directionalHitRate: Number(signalPerformance?.resolved_directional_signals ?? 0) > 0 ? Number(signalPerformance?.correct_directional_signals ?? 0) / Number(signalPerformance?.resolved_directional_signals) : null,
+      verifiedDemoContracts: learned ? Number(learned.verified_demo_contracts ?? 0) : undefined,
+      realizedDemoProfitLoss: learned ? Number(learned.realized_demo_profit_loss ?? 0) : null,
+      confidenceCalibrationAvailable: false,
+    },
+    risk: {
+      level: analysis.risk,
+      tradingEnabled: risk ? Boolean(risk.trading_enabled) : null,
+      emergencyStop: risk ? Boolean(risk.emergency_stop) : null,
+      maxStake: risk ? Number(risk.max_stake) : null,
+      dailyLossLimit: risk ? Number(risk.daily_loss_limit) : null,
+      maxOpenContracts: risk ? Number(risk.max_open_contracts) : null,
+      sessionLimits: "ENFORCED_BY_DERIV_DEMO_RISK_ENGINE",
+    },
+  });
   const row = {
     user_id: subject,
     market_symbol: parsed.data.symbol,
     market_name: parsed.data.marketName,
-    direction: analysis.direction,
+    direction: decision.direction,
     evaluated_at: evaluatedAt,
     evaluated_epoch: latest.epoch,
     entry_observation_seq: entryObservation.observation_seq,
@@ -62,13 +101,19 @@ export async function POST(request: Request) {
     data_verified: true,
     evidence_score: analysis.evidenceScore,
     confidence: null,
-    confidence_kind: "none",
+    confidence_kind: "uncalibrated",
+    timeframe_seconds: parsed.data.timeframe,
+    strategy_version: strategyVersion,
     risk_level: analysis.risk,
     supporting_evidence: analysis.evidence,
     rejection_reasons: analysis.rejectionReasons,
     invalidation_conditions: analysis.invalidation,
   };
-  const { data, error } = await admin.from("ai_signals").upsert(row, { onConflict: "user_id,market_symbol,evaluated_epoch" }).select("id").maybeSingle();
+  let { data, error } = await admin.from("ai_signals").upsert(row, { onConflict: "user_id,market_symbol,evaluated_epoch" }).select("id").maybeSingle();
+  if (error && /timeframe_seconds|strategy_version|schema cache/i.test(error.message)) {
+    const { timeframe_seconds: _timeframe, strategy_version: _strategy, ...legacyCompatibleRow } = row;
+    ({ data, error } = await admin.from("ai_signals").upsert(legacyCompatibleRow, { onConflict: "user_id,market_symbol,evaluated_epoch" }).select("id").maybeSingle());
+  }
   if (error) return NextResponse.json({ error: "Signal could not be saved. Apply the Supabase migrations and try again." }, { status: 503 });
   const riskEvents = [
     analysis.anomalyZ !== null && Math.abs(analysis.anomalyZ) >= 3 ? { eventType: "tick_return_outlier", severity: Math.abs(analysis.anomalyZ) >= 6 ? "critical" : "warning", details: { anomaly_z: Number(analysis.anomalyZ.toFixed(3)), observed_epoch: latest.epoch } } : null,
@@ -79,5 +124,5 @@ export async function POST(request: Request) {
     const { data: recent } = await admin.from("risk_events").select("id").eq("user_id", subject).eq("market_symbol", parsed.data.symbol).eq("event_type", event.eventType).gte("created_at", since).limit(1);
     if (!recent?.length) await admin.from("risk_events").insert({ user_id: subject, market_symbol: parsed.data.symbol, severity: event.severity, event_type: event.eventType, details: event.details });
   }
-  return NextResponse.json({ analysis, signalRecorded: Boolean(data?.id), signalId: data?.id ?? null }, { headers: { "Cache-Control": "private, no-store" } });
+  return NextResponse.json({ analysis, decision, signalRecorded: Boolean(data?.id), signalId: data?.id ?? null }, { headers: { "Cache-Control": "private, no-store" } });
 }

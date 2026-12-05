@@ -7,7 +7,7 @@ import { closeDerivSocket, openDerivDemoSocket, requestDerivMessage } from "@/li
 
 export const dynamic = "force-dynamic";
 
-export async function GET() {
+export async function GET(request: Request) {
   const supabase = await createClient();
   const { data: claimsData } = await supabase.auth.getClaims();
   const claims = claimsData?.claims;
@@ -29,7 +29,11 @@ export async function GET() {
     }
     if (!response.ok) return NextResponse.json({ connected: false, error: response.status === 403 ? "Account details are unavailable. Confirm the Deriv app has the required account access." : "Deriv account information is temporarily unavailable." }, { status: 502, headers: { "Cache-Control": "private, no-store" } });
     const accounts = parseVerifiedDerivAccounts(await response.json());
-    const demo = accounts.find(account => account.account_type?.toLowerCase() === "demo" || account.type?.toLowerCase() === "demo" || account.is_virtual === true);
+    const requestedAccountId = new URL(request.url).searchParams.get("accountId");
+    const demo = requestedAccountId
+      ? accounts.find(account => account.account_id === requestedAccountId && (account.account_type?.toLowerCase() === "demo" || account.type?.toLowerCase() === "demo" || account.is_virtual === true))
+      : accounts.find(account => account.account_type?.toLowerCase() === "demo" || account.type?.toLowerCase() === "demo" || account.is_virtual === true);
+    if (requestedAccountId && !demo) return NextResponse.json({ connected: false, error: "Selected account is not verified as a Deriv Demo account." }, { status: 403, headers: { "Cache-Control": "private, no-store" } });
     if (!demo) return NextResponse.json({ connected: true, accounts }, { headers: { "Cache-Control": "private, no-store" } });
     let socket: WebSocket | null = null;
     try {

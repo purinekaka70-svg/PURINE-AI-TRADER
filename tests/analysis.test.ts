@@ -4,6 +4,8 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { analyzeMarketData, type CandleObservation, type TickObservation } from "../src/lib/analysis/engine.ts";
 import { runWalkForwardBacktest } from "../src/lib/analysis/backtest.ts";
+import { createCentralDecision } from "../src/lib/analysis/decision.ts";
+import { verifyVisualMarket } from "../src/lib/analysis/visual-verification.ts";
 
 function fixture() {
   const candles: CandleObservation[] = [];
@@ -161,4 +163,67 @@ test("Demo performance is complete and grouped by account and currency", () => {
   assert.match(route, /rpc\("get_deriv_demo_performance"\)/);
   assert.match(dashboard, /row\.account_id === selectedDemoAccountId/);
   assert.match(dashboard, /breakeven_contracts/);
+});
+
+test("screen observation requires consent, stays transient, cross-checks the central engine, and fails closed", () => {
+  const route = readFileSync(join(process.cwd(), "src/app/api/analysis/visual/route.ts"), "utf8");
+  const terminal = readFileSync(join(process.cwd(), "src/components/dashboard/terminal.tsx"), "utf8");
+  assert.match(terminal, /getDisplayMedia\(\{ video:/);
+  assert.match(terminal, /audio: false/);
+  assert.match(terminal, /addEventListener\("ended", stopScreenShare/);
+  assert.match(terminal, /screenRequestRef\.current\?\.abort\(\)/);
+  assert.match(terminal, /setTimeout\(\(\) => void captureVisualFrame\(\), 15_000\)/);
+  assert.match(route, /getClaims\(\)/);
+  assert.match(route, /store: false/);
+  assert.match(route, /fetchDerivMarketData\(expectedSymbol, expectedTimeframe\)/);
+  assert.match(route, /analyzeMarketData\(\{ ticks: marketData\.ticks, candles: marketData\.candles, historicalTicks \}\)/);
+  for (const gate of ["expectedSymbol", "expectedTimeframe", "expectedStake", "expectedCurrency", "expectedAccountMode", "visiblePrice", "chartTrend", "candlePattern"]) assert.ok(route.includes(gate), `missing visual/API verification: ${gate}`);
+  assert.match(route, /createCentralDecision\(/);
+  assert.match(route, /verifyVisualMarket\(/);
+  assert.match(route, /executionAllowed: false/);
+  assert.match(route, /executionAllowed: false/);
+  assert.doesNotMatch(route, /\.from\([^)]*\)\.(?:insert|upsert)\(/);
+  assert.match(terminal, /screenShareActive \? freshVisualResult\?\.decision\.direction \?\? "WAIT"/);
+});
+
+test("Demo automation arms explicitly and routes every order through guarded Demo execution", () => {
+  const terminal = readFileSync(join(process.cwd(), "src/components/dashboard/terminal.tsx"), "utf8");
+  const purchase = readFileSync(join(process.cwd(), "src/app/api/deriv/demo/trades/[id]/purchase/route.ts"), "utf8");
+  const guard = readFileSync(join(process.cwd(), "supabase/migrations/20261205120000_demo_purchase_stop_guard.sql"), "utf8");
+  assert.match(terminal, /window\.confirm\(`Arm Demo automation/);
+  assert.match(terminal, /trading_enabled \|\| demoRisk\.emergency_stop/);
+  assert.match(terminal, /intent: "quote", signalId, accountId/);
+  assert.match(terminal, /\/api\/deriv\/demo\/trades\/\$\{quote\.tradeId\}\/purchase/);
+  assert.match(terminal, /CURRENT TAB SESSION/);
+  assert.match(terminal, /if \(pageMode === "trade"\) return;[\s\S]*setAutomationActive\(false\)/);
+  assert.match(purchase, /begin_deriv_demo_purchase_guarded/);
+  assert.match(guard, /select \* into v_settings[\s\S]*for update/i);
+  assert.match(guard, /not v_settings\.trading_enabled or v_settings\.emergency_stop/i);
+  assert.match(guard, /to service_role/i);
+});
+
+
+test("central decision forces WAIT on unknown or conflicting verification and carries risk and learning context", () => {
+  const { ticks, candles } = fixture();
+  const analysis = analyzeMarketData({ ticks, candles });
+  const base = {
+    analysis, market: "R_100", timeframeSeconds: 60, evaluatedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 40_000).toISOString(),
+    performance: { availability: "VERIFIED" as const, resolvedDirectionalSignals: 12, correctDirectionalSignals: 8, directionalHitRate: 2 / 3, verifiedDemoContracts: 4, realizedDemoProfitLoss: -1.2, confidenceCalibrationAvailable: false as const },
+    risk: { level: analysis.risk, tradingEnabled: true, emergencyStop: false, maxStake: 2, dailyLossLimit: 20, maxOpenContracts: 1, sessionLimits: "ENFORCED_BY_DERIV_DEMO_RISK_ENGINE" as const },
+    contract: { stake: 1, currency: "USD", durationTicks: 10, accountMode: "DEMO" as const },
+  };
+  const unknown = createCentralDecision({ ...base, apiVerification: "VERIFIED", visualVerification: "UNKNOWN" });
+  assert.equal(unknown.direction, "WAIT");
+  assert.equal(unknown.contractParameters, null);
+  assert.equal(unknown.priorPerformance.verifiedDemoContracts, 4);
+  const conflict = createCentralDecision({ ...base, apiVerification: "DISAGREEMENT", visualVerification: "VERIFIED" });
+  assert.equal(conflict.direction, "WAIT");
+});
+
+test("visual checks distinguish uncertain readings from verified mismatches", () => {
+  const visual = { chartVisible: true, marketSymbol: "R_50", timeframeSeconds: 60, visiblePrice: 100, visibleStake: 1, visibleCurrency: "USD", accountMode: "DEMO" as const, chartTrend: "UP" as const, candlePattern: "bullish engulfing", confidence: 0.9 };
+  const args = { expectedSymbol: "R_50", expectedTimeframe: 60, expectedStake: 1, expectedCurrency: "USD", expectedAccountMode: "DEMO" as const, apiFresh: true, apiPrice: 100, apiDirection: "RISE" as const };
+  assert.equal(verifyVisualMarket({ ...args, visual: { ...visual, confidence: 0.4 }, apiPrice: 101 }).overallVerification, "UNKNOWN");
+  assert.equal(verifyVisualMarket({ ...args, visual: { ...visual, marketSymbol: "R_100" } }).overallVerification, "DISAGREEMENT");
+  assert.equal(verifyVisualMarket({ ...args, visual: { ...visual, visiblePrice: 1000 } }).apiVerification, "DISAGREEMENT");
 });

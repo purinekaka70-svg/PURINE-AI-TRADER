@@ -30,12 +30,31 @@ export async function signIn(formData: FormData) {
   if (!password.success) return fail("/login", "Enter your email and password.");
   const supabase = await createClient();
   const { data, error } = await supabase.auth.signInWithPassword({ email: email.data, password: password.data });
-  if (error) fail("/login", "Sign in failed. Check your credentials and email verification.");
+  if (error) {
+    if (error.code === "email_not_confirmed") fail("/login", "Verify your email using the link we sent before signing in.");
+    if (error.code === "invalid_credentials") fail("/login", "Email or password is incorrect. Check both, or use Forgot password to reset it.");
+    if (error.status === 429 || error.code === "over_request_rate_limit") fail("/login", "Too many sign-in attempts. Wait a few minutes, then try again.");
+    if (error.name === "AuthRetryableFetchError") fail("/login", "The sign-in service could not be reached. Try again shortly.");
+    fail("/login", "Sign-in is temporarily unavailable. Try again shortly.");
+  }
   if (!data.user?.email_confirmed_at) {
     await supabase.auth.signOut();
     fail("/login", "Verify your email using the link we sent before signing in.");
   }
   redirect("/dashboard");
+}
+
+export async function resendConfirmation(formData: FormData) {
+  const email = emailSchema.safeParse(formData.get("email"));
+  if (!email.success) return fail("/login", "Enter a valid email address to request a verification link.");
+  const supabase = await createClient();
+  const { error } = await supabase.auth.resend({
+    type: "signup",
+    email: email.data,
+    options: { emailRedirectTo: `${siteUrl()}/auth/confirm?next=/dashboard` },
+  });
+  if (error) fail("/login", "A verification email could not be sent right now. Wait a few minutes and try again.");
+  redirect("/login?message=If+an+unverified+account+uses+that+email,+a+new+verification+link+has+been+sent.");
 }
 
 export async function signOut() {

@@ -40,8 +40,8 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   }
 
   const admin = createAdminClient();
-  const { data: begun, error: beginError } = await admin.rpc("begin_deriv_demo_purchase", { p_trade_id: trade.id, p_user_id: userId });
-  if (beginError || begun !== true) return NextResponse.json({ error: "Proposal expired or already submitted. The purchase endpoint will not submit it twice." }, { status: 409 });
+  const { data: begun, error: beginError } = await admin.rpc("begin_deriv_demo_purchase_guarded", { p_trade_id: trade.id, p_user_id: userId });
+  if (beginError || begun !== true) return NextResponse.json({ error: "Demo risk settings are stopped, the proposal expired, or it was already submitted. No purchase was sent." }, { status: 409 });
 
   let socket: WebSocket | null = null;
   try {

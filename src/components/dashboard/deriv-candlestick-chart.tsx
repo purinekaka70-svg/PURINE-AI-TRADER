@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { Expand, Pencil, Trash2 } from "lucide-react";
 import type { CandlestickData, IChartApi, IPriceLine, ISeriesApi, SeriesMarker, Time } from "lightweight-charts";
 
 export type Candle = CandlestickData<Time>;
@@ -15,6 +16,7 @@ type Props = {
   timeframe: CandleTimeframe;
   onTimeframeChange: (timeframe: CandleTimeframe) => void;
   candles: Candle[];
+  historyReadyKey: string;
   currentPrice: number | null;
   signals: ChartSignal[];
   demoTrades: ChartDemoTrade[];
@@ -23,27 +25,35 @@ type Props = {
   analysis: { direction: "RISE" | "FALL" | "WAIT"; risk: string; trendBps: number | null; momentumBps: number | null; support: number | null; resistance: number | null };
 };
 
-export function DerivCandlestickChart({ symbol, timeframe, onTimeframeChange, candles, currentPrice, signals, demoTrades, loading, error, analysis }: Props) {
+export function DerivCandlestickChart({ symbol, timeframe, onTimeframeChange, candles, historyReadyKey, currentPrice, signals, demoTrades, loading, error, analysis }: Props) {
   const [chartError, setChartError] = useState("");
+  const [showEma, setShowEma] = useState(false);
+  const [drawingLevel, setDrawingLevel] = useState(false);
+  const [fullscreen, setFullscreen] = useState(false);
   const hostRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const seriesRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
+  const emaSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
   const appliedKeyRef = useRef("");
+  const fittedKeyRef = useRef("");
   const previousRef = useRef<Candle[]>([]);
   const markersRef = useRef<{ setMarkers: (markers: SeriesMarker<Time>[]) => void } | null>(null);
   const currentPriceLineRef = useRef<IPriceLine | null>(null);
   const analysisLinesRef = useRef<IPriceLine[]>([]);
+  const userLinesRef = useRef<IPriceLine[]>([]);
+  const drawingLevelRef = useRef(false);
+  useEffect(() => { drawingLevelRef.current = drawingLevel; }, [drawingLevel]);
 
   useEffect(() => {
     let disposed = false;
     let resizeObserver: ResizeObserver | null = null;
     setChartError("");
-    void import("lightweight-charts").then(({ createChart, CandlestickSeries, createSeriesMarkers }) => {
+    void import("lightweight-charts").then(({ createChart, CandlestickSeries, LineSeries, createSeriesMarkers }) => {
       if (disposed || !hostRef.current) return;
       const host = hostRef.current;
       const chart = createChart(host, {
         width: host.clientWidth,
-        height: Math.max(260, Math.min(480, Math.round(host.clientWidth * 0.54))),
+        height: Math.max(280, host.clientHeight || Math.min(480, Math.round(host.clientWidth * 0.54))),
         layout: { background: { color: "#0c1116" }, textColor: "#83909b", attributionLogo: true },
         grid: { vertLines: { color: "#1c2730" }, horzLines: { color: "#1c2730" } },
         crosshair: { mode: 0, vertLine: { color: "#d6b568", labelBackgroundColor: "#8b6b2e" }, horzLine: { color: "#d6b568", labelBackgroundColor: "#8b6b2e" } },
@@ -56,48 +66,99 @@ export function DerivCandlestickChart({ symbol, timeframe, onTimeframeChange, ca
         upColor: "#28bd83", downColor: "#e35b5b", borderUpColor: "#28bd83", borderDownColor: "#e35b5b",
         wickUpColor: "#28bd83", wickDownColor: "#e35b5b", priceLineVisible: true, lastValueVisible: true,
       });
+      const emaSeries = chart.addSeries(LineSeries, { color: "#d6b568", lineWidth: 2, lastValueVisible: false, priceLineVisible: false, visible: showEma });
       chartRef.current = chart;
       seriesRef.current = series;
+      emaSeriesRef.current = emaSeries;
       markersRef.current = createSeriesMarkers(series, []);
+      chart.subscribeClick(param => {
+        if (!drawingLevelRef.current || !param.point || !seriesRef.current) return;
+        const price = seriesRef.current.coordinateToPrice(param.point.y);
+        if (price === null || !Number.isFinite(price)) return;
+        userLinesRef.current.push(seriesRef.current.createPriceLine({ price, color: "#c9a958", lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: "DRAWN LEVEL" }));
+        drawingLevelRef.current = false;
+        setDrawingLevel(false);
+      });
       resizeObserver = new ResizeObserver(entries => {
-        const width = entries[0]?.contentRect.width;
-        if (width && chartRef.current) chartRef.current.applyOptions({ width, height: Math.max(260, Math.min(480, Math.round(width * 0.54))) });
+        const bounds = entries[0]?.contentRect;
+        const width = bounds?.width;
+        const height = bounds?.height;
+        if (width && chartRef.current) chartRef.current.applyOptions({ width, height: Math.max(280, height || Math.min(480, Math.round(width * 0.54))) });
       });
       resizeObserver.observe(host);
     }).catch(() => { if (!disposed) setChartError("The interactive chart could not be initialized in this browser."); });
-    return () => { disposed = true; resizeObserver?.disconnect(); chartRef.current?.remove(); chartRef.current = null; seriesRef.current = null; markersRef.current = null; currentPriceLineRef.current = null; analysisLinesRef.current = []; previousRef.current = []; appliedKeyRef.current = ""; };
+    return () => { disposed = true; resizeObserver?.disconnect(); chartRef.current?.remove(); chartRef.current = null; seriesRef.current = null; emaSeriesRef.current = null; markersRef.current = null; currentPriceLineRef.current = null; analysisLinesRef.current = []; userLinesRef.current = []; previousRef.current = []; appliedKeyRef.current = ""; };
   }, [timeframe]);
+
+  useEffect(() => {
+    const line = emaSeriesRef.current;
+    if (!line) return;
+    line.applyOptions({ visible: showEma });
+    if (!showEma || !candles.length) { line.setData([]); return; }
+    const alpha = 2 / 10;
+    let value = candles[0].close;
+    line.setData(candles.map(candle => {
+      value = alpha * candle.close + (1 - alpha) * value;
+      return { time: candle.time, value };
+    }));
+  }, [candles, showEma]);
+
+  useEffect(() => {
+    const onFullscreenChange = () => setFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener("fullscreenchange", onFullscreenChange);
+    return () => document.removeEventListener("fullscreenchange", onFullscreenChange);
+  }, []);
+
+  const toggleFullscreen = async () => {
+    const element = hostRef.current?.closest(".candle-chart-wrap");
+    if (!element) return;
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen();
+      else await element.requestFullscreen();
+    } catch { setChartError("Fullscreen is not available in this browser."); }
+  };
+
+  const clearDrawnLevels = () => {
+    const series = seriesRef.current;
+    if (series) for (const line of userLinesRef.current) series.removePriceLine(line);
+    userLinesRef.current = [];
+  };
 
   useEffect(() => {
     const series = seriesRef.current;
     if (!series) return;
     const key = `${symbol}:${timeframe}`;
+    const keyChanged = appliedKeyRef.current !== key;
     const previous = previousRef.current;
-    if (appliedKeyRef.current !== key) {
+    if (keyChanged) {
       series.setData(candles);
       appliedKeyRef.current = key;
       previousRef.current = candles;
-      chartRef.current?.timeScale().fitContent();
-      return;
-    }
-    if (!candles.length) return;
-    if (previous.length === 0) {
-      series.setData(candles);
-      chartRef.current?.timeScale().fitContent();
-      previousRef.current = candles;
-      return;
-    }
-    if (candles.length < previous.length) {
-      series.setData(candles);
-    } else if (candles.length > previous.length) {
-      for (const candle of candles.slice(previous.length)) series.update(candle);
+    } else if (!candles.length) {
+      if (previous.length) series.setData([]);
+      previousRef.current = [];
     } else {
-      const latest = candles[candles.length - 1];
-      const before = previous[previous.length - 1];
-      if (!before || Number(latest.time) >= Number(before.time)) series.update(latest);
+      const isPrefix = previous.length <= candles.length && previous.every((item, index) => Number(item.time) === Number(candles[index]?.time));
+      if (!isPrefix) {
+        const range = fittedKeyRef.current === key ? chartRef.current?.timeScale().getVisibleLogicalRange() : null;
+        series.setData(candles);
+        if (range) {
+          try { chartRef.current?.timeScale().setVisibleLogicalRange(range); } catch { /* The refreshed data may no longer cover the old viewport. */ }
+        }
+      } else if (previous.length === 0) {
+        series.setData(candles);
+      } else if (candles.length > previous.length) {
+        for (const candle of candles.slice(previous.length)) series.update(candle);
+      } else {
+        series.update(candles[candles.length - 1]);
+      }
+      previousRef.current = candles;
     }
-    previousRef.current = candles;
-  }, [symbol, timeframe, candles]);
+    if (historyReadyKey === key && candles.length && (keyChanged || fittedKeyRef.current !== key)) {
+      chartRef.current?.timeScale().fitContent();
+      fittedKeyRef.current = key;
+    }
+  }, [symbol, timeframe, candles, historyReadyKey]);
 
   useEffect(() => {
     const series = seriesRef.current;
@@ -149,7 +210,7 @@ export function DerivCandlestickChart({ symbol, timeframe, onTimeframeChange, ca
   return <div className="candle-chart-wrap">
     <div className="candle-chart-toolbar">
       <div className="candle-timeframes" aria-label="Chart timeframe">{(Object.keys(timeframeLabels).map(Number) as CandleTimeframe[]).map(value => <button key={value} type="button" className={timeframe === value ? "active" : ""} onClick={() => onTimeframeChange(value)}>{timeframeLabels[value]}</button>)}</div>
-      <span className="candle-chart-source">Deriv OHLC · {candles.length ? `${candles.length} bars` : "history loading"}</span>
+      <div className="candle-chart-tools"><button type="button" className={showEma ? "active" : ""} aria-pressed={showEma} onClick={() => setShowEma(value => !value)}>EMA 9</button><button type="button" className={drawingLevel ? "active" : ""} aria-pressed={drawingLevel} onClick={() => setDrawingLevel(value => !value)}><Pencil size={11}/> {drawingLevel ? "Click chart…" : "Draw level"}</button><button type="button" onClick={clearDrawnLevels} aria-label="Clear drawn levels"><Trash2 size={11}/></button><button type="button" onClick={() => void toggleFullscreen()} aria-label={fullscreen ? "Exit fullscreen chart" : "Fullscreen chart"}><Expand size={12}/> {fullscreen ? "Exit" : "Fullscreen"}</button><span className="candle-chart-source">Deriv OHLC · {candles.length ? `${candles.length} bars` : "history loading"}</span></div>
     </div>
     <div className="candle-ai-strip"><b className={`candle-ai-direction ${analysis.direction.toLowerCase()}`}>AI {analysis.direction}</b><span>20-tick trend {analysis.trendBps === null ? "—" : `${analysis.trendBps.toFixed(2)} bps`}</span><span>5-tick momentum {analysis.momentumBps === null ? "—" : `${analysis.momentumBps.toFixed(2)} bps`}</span><span>Risk {analysis.risk}</span></div>
     <div ref={hostRef} className="candlestick-chart" aria-label={`${symbol} ${timeframeLabels[timeframe]} candlestick chart`} />

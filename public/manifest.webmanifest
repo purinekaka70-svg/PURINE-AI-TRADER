@@ -1,0 +1,12 @@
+{
+  "id": "/",
+  "name": "PURINE AI TRADER",
+  "short_name": "PURINE TRADER",
+  "description": "A personal market analysis workspace for Deriv synthetic indices.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#090d12",
+  "theme_color": "#090d12",
+  "icons": [{ "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }]
+}

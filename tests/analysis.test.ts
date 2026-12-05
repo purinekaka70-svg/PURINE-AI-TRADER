@@ -144,10 +144,10 @@ test("Deriv login backfills legacy broker mappings through the identity migratio
   assert.match(identity, /p_preferred_user_id: preferredUserId \?\? mappedUsers\[0\] \?\? null/);
 });
 
-test("chart markers retain the source signal and confirmed Deriv contract IDs", () => {
+test("chart stays clear of repeated AI signal markers and retains confirmed Deriv contract IDs", () => {
   const chart = readFileSync(join(process.cwd(), "src/components/dashboard/deriv-candlestick-chart.tsx"), "utf8");
   const terminal = readFileSync(join(process.cwd(), "src/components/dashboard/terminal.tsx"), "utf8");
-  assert.match(chart, /id: `signal:\$\{signal\.id\}`/);
+  assert.doesNotMatch(chart, /signal\.evaluated_at|AI \$\{signal\.direction\}/);
   assert.match(chart, /DERIV DEMO ENTRY #\$\{trade\.contract_id\}/);
   assert.match(chart, /\$\{trade\.id\}:settlement/);
   assert.match(terminal, /signal_id: trade\.signal_id/);

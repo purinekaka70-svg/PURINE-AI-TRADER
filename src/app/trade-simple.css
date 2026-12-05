@@ -1,0 +1,30 @@
+/* Keep the Trade page focused on the live chart and one clear Demo order ticket. */
+.trade-shell .trade-nav .terminal-nav{height:44px;font-size:12px}
+.trade-content{gap:10px}
+.trade-workspace-grid{grid-template-columns:minmax(0,1fr) minmax(310px,360px);align-items:stretch}
+.trade-chart-panel{min-height:0}
+.trade-chart-panel .candlestick-chart{height:clamp(430px,68vh,760px);min-height:430px}
+.trade-chart-panel .candle-ai-strip{display:none}
+.trade-order-panel{position:sticky;top:82px;gap:14px}
+.trade-panel-title{padding-bottom:13px}
+.trade-panel-title h2{font-size:20px}
+.trade-order-fields{grid-template-columns:1fr 1fr;gap:12px}
+.trade-field{font-size:11px;gap:7px}
+.trade-field input,.trade-field select{height:44px;font-size:13px}
+.trade-ai-decision{padding:14px}
+.trade-ai-decision>div span{font-size:9px}
+.trade-ai-decision>div b{font-size:20px}
+.trade-ai-decision p{font-size:11px;line-height:1.5}
+.trade-ai-decision>small{font-size:9px}
+.trade-direction-buttons{gap:10px}
+.trade-direction-buttons button{min-height:52px;font-size:10px}
+.trade-tools-drawer,.trade-screen-panel,.trade-ai-panel,.trade-contracts-panel{padding:0 14px}
+.trade-extra-summary,.trade-tools-drawer>summary,.trade-contracts-panel>summary{display:flex;justify-content:space-between;align-items:center;min-height:48px;cursor:pointer;list-style:none;color:#d7dfdf;font-size:12px;font-weight:650}
+.trade-extra-summary::-webkit-details-marker,.trade-tools-drawer>summary::-webkit-details-marker{display:none}
+.trade-extra-summary span{color:#8b9a99;font-size:10px;font-weight:500}
+.trade-extra-body{padding:0 0 14px}
+.trade-screen-panel .terminal-panel-head,.trade-ai-panel .terminal-panel-head{display:none}
+.trade-tools-drawer .trade-auto-controls{padding:0 0 12px}
+.trade-contracts-panel[open] .trade-contract-list{padding-bottom:12px}
+@media(min-width:761px){.trade-content{display:flex;flex-direction:column;overflow:visible}.trade-workspace-grid{min-height:0}.trade-chart-panel{min-height:0}.trade-chart-panel .candle-chart-wrap{min-height:0;flex:1}.trade-chart-panel .candlestick-chart{height:clamp(430px,68vh,760px);min-height:430px}.trade-order-panel{height:max-content;max-height:calc(100dvh - 92px);overflow:auto}.trade-content>.terminal-footer{padding:2px 4px}}
+@media(max-width:760px){.trade-order-panel{position:static;max-height:none}.trade-chart-panel .candlestick-chart{height:clamp(300px,48vh,520px);min-height:300px}.trade-extra-summary,.trade-tools-drawer>summary,.trade-contracts-panel>summary{min-height:44px}}

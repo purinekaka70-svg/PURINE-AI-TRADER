@@ -242,3 +242,19 @@ test("Rise/Fall Demo contracts use clock time for proposals and store the select
   assert.match(terminal, /Contract time<select/);
   assert.match(terminal, /durationMinutes: contractDurationMinutesRef\.current/);
 });
+
+
+test("simplified workspace keeps four destinations and separates dashboard, activity, and settings", () => {
+  const terminal = readFileSync(join(process.cwd(), "src/components/dashboard/terminal.tsx"), "utf8");
+  const activity = readFileSync(join(process.cwd(), "src/app/activity/page.tsx"), "utf8");
+  const settings = readFileSync(join(process.cwd(), "src/components/settings/trading-settings.tsx"), "utf8");
+  assert.match(terminal, /Dashboard<\/Link>[\s\S]*Trade<\/Link>[\s\S]*Activity<\/Link>[\s\S]*Settings<\/Link>/);
+  assert.match(terminal, /AI MARKET ANALYSIS/);
+  assert.match(terminal, /Only broker-confirmed purchases appear as trades/);
+  assert.match(terminal, /pageMode === "activity"/);
+  assert.match(activity, /pageMode="activity"/);
+  assert.match(settings, /\/api\/deriv\/demo\/risk/);
+  assert.match(settings, /max_drawdown/);
+  assert.match(settings, /Screen observation starts only after browser permission/);
+  assert.match(terminal, /Runs only in an armed current Trade page session/);
+});

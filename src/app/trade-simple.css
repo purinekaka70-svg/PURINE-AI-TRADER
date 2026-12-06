@@ -127,3 +127,16 @@
   .trade-chart-panel .candlestick-chart{height:280px;min-height:280px}
   .trade-ai-decision>div{flex-wrap:wrap}
 }
+/* Keep secondary Trade sections inside the Trade menu on every screen size. */
+.trade-section-drawer .trade-drawer-tools{display:grid;gap:8px;margin-top:10px}
+.trade-section-drawer .trade-screen-panel,.trade-section-drawer .trade-ai-panel,.trade-section-drawer .trade-contracts-panel{width:100%;min-width:0;flex:none;margin:0;padding:0 10px;border:1px solid #27343b;border-radius:8px;background:#10171d}
+.trade-section-drawer .trade-extra-summary,.trade-section-drawer .trade-contracts-panel>summary{min-height:46px;font-size:12px;line-height:1.35}
+.trade-section-drawer .trade-extra-body{padding:0 0 12px}
+.trade-section-drawer .trade-screen-result,.trade-section-drawer .trade-ai-metrics,.trade-section-drawer .trade-contract-list{min-width:0}
+@media(min-width:761px){
+  .trade-section-menu-button{display:grid;place-items:center;width:36px;height:36px;flex:none;border:1px solid #2d3a40;border-radius:8px;background:#111920;color:#dce6e4;cursor:pointer}
+  .trade-section-overlay{position:fixed;inset:0;z-index:950;display:flex;align-items:stretch;background:#030608ad;backdrop-filter:blur(2px)}
+  .trade-section-drawer{width:min(38vw,390px);height:100dvh;display:flex;flex-direction:column;gap:6px;padding:18px 14px 22px;border-right:1px solid #2b383f;background:#0c1319;box-shadow:14px 0 35px #0007;overflow:auto}
+  .trade-section-drawer>a{min-height:44px;display:flex;align-items:center;padding:0 12px;border-radius:8px;color:#bbc7c4;text-decoration:none;font-size:13px;font-weight:600}
+  .trade-section-drawer>a:hover{background:#192820;color:#79e2ba}
+}

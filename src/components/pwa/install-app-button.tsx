@@ -16,7 +16,7 @@ export default function InstallAppButton() {
       ("standalone" in window.navigator && Boolean((window.navigator as Navigator & { standalone?: boolean }).standalone));
     setInstalled(isStandalone);
 
-    if ("serviceWorker" in navigator) void navigator.serviceWorker.register("/sw.js").catch(() => {});
+    if ("serviceWorker" in navigator) void navigator.serviceWorker.register("/sw.js", { updateViaCache: "none" }).then(registration => registration.update()).catch(() => {});
 
     const onBeforeInstall = (event: Event) => {
       event.preventDefault();

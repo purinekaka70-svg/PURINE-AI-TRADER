@@ -103,15 +103,58 @@ export class ChartDrawingPrimitive implements ISeriesPrimitive<Time> {
   draw(ctx: CanvasRenderingContext2D, width: number, height: number) {
     if (!this.drawingsVisible) return;
     const all = [...this.drawings, ...this.automaticDrawings, ...(this.preview ? [this.preview] : [])];
+    const labels = all.flatMap(drawing => {
+      const text = this.labelFor(drawing);
+      if (!text || !drawing.anchors.length) return [];
+      const point = this.coords(drawing.anchors[0], horizontalTools.has(drawing.tool));
+      return point ? [{ drawing, text, anchorY: point.y, labelY: point.y }] : [];
+    }).sort((a, b) => a.anchorY - b.anchorY);
+    if (labels.length) {
+      const top = 14, bottom = Math.max(top, height - 6);
+      const gap = Math.min(15, (bottom - top) / Math.max(1, labels.length - 1));
+      for (let index = 0; index < labels.length; index++) labels[index].labelY = Math.max(index ? labels[index - 1].labelY + gap : top, Math.min(bottom, labels[index].anchorY));
+      if (labels.at(-1)!.labelY > bottom) {
+        labels[labels.length - 1].labelY = bottom;
+        for (let index = labels.length - 2; index >= 0; index--) labels[index].labelY = Math.min(labels[index].labelY, labels[index + 1].labelY - gap);
+      }
+      if (labels[0].labelY < top) {
+        labels[0].labelY = top;
+        for (let index = 1; index < labels.length; index++) labels[index].labelY = Math.max(labels[index].labelY, labels[index - 1].labelY + gap);
+      }
+    }
+    const labelYById = new Map(labels.map(item => [item.drawing.id, item.labelY]));
     for (const drawing of all) {
       const points = drawing.anchors.map(anchor => this.coords(anchor, horizontalTools.has(drawing.tool)));
       if (points.some(value => value === null)) continue;
       const automatic = this.automaticDrawings.includes(drawing);
-      this.drawOne(ctx, drawing, points as Point[], width, height, drawing.id === this.selectedId && this.drawings.some(item => item.id === drawing.id), true, automatic ? this.automaticLabel(drawing.id) : undefined);
+      const anchorY = (points as Point[])[0]?.y ?? 0;
+      const labelY = labelYById.get(drawing.id);
+      if (labelY !== undefined && Math.abs(labelY - anchorY) > 7) {
+        ctx.save(); ctx.strokeStyle = hexAlpha(drawing.color, 0.8); ctx.lineWidth = 1; ctx.setLineDash([]);
+        ctx.beginPath(); ctx.moveTo(4, anchorY); ctx.lineTo(4, labelY); ctx.stroke(); ctx.restore();
+      }
+      this.drawOne(ctx, drawing, points as Point[], width, height, drawing.id === this.selectedId && this.drawings.some(item => item.id === drawing.id), true, this.labelFor(drawing), labelY);
     }
   }
 
   private automaticLabel(id: string) {
+    const level = /^scan-(MAJOR|MINOR)_(SUPPORT|RESISTANCE)-/.exec(id);
+    if (level) return `${level[1]} ${level[2]}`;
+    if (id.startsWith("scan-liquidity-RISE-")) return "RISE LIQUIDITY";
+    if (id.startsWith("scan-liquidity-FALL-")) return "FALL LIQUIDITY";
+    if (id.startsWith("scan-swing-high-")) return "SWING HIGH";
+    if (id.startsWith("scan-swing-low-")) return "SWING LOW";
+    if (id.startsWith("scan-uptrend-")) return "UPTREND";
+    if (id.startsWith("scan-downtrend-")) return "DOWNTREND";
+    if (id.startsWith("scan-channel-")) return "TREND CHANNEL";
+    if (id.startsWith("scan-range-high-")) return "RANGE HIGH";
+    if (id.startsWith("scan-range-low-")) return "RANGE LOW";
+    if (id.startsWith("scan-breakout-")) return "BREAKOUT";
+    if (id.startsWith("scan-breakdown-")) return "BREAKDOWN";
+    if (id.startsWith("scan-fall-stop-")) return "FALL STOP";
+    if (id.startsWith("scan-rise-stop-")) return "RISE STOP";
+    if (id.startsWith("scan-fall-target-")) return "FALL TARGET";
+    if (id.startsWith("scan-rise-target-")) return "RISE TARGET";
     const entry = /^scan-entry-(RISE|FALL)-(\d+)-/.exec(id);
     if (entry) return `${entry[1]} ENTRY · ${entry[2]}M`;
     const setup = /^scan-(RISE|FALL)-(zone|confirmation|invalidation|target)-/.exec(id);
@@ -121,7 +164,12 @@ export class ChartDrawingPrimitive implements ISeriesPrimitive<Time> {
     return undefined;
   }
 
-  private drawOne(ctx: CanvasRenderingContext2D, drawing: ChartDrawing, points: Point[], width: number, height: number, selected: boolean, showLabel = true, customLabel?: string) {
+  private labelFor(drawing: ChartDrawing) {
+    return this.automaticLabel(drawing.id)
+      ?? (drawing.tool === "horizontal_line" ? undefined : drawing.tool.replaceAll("_", " ").toUpperCase());
+  }
+
+  private drawOne(ctx: CanvasRenderingContext2D, drawing: ChartDrawing, points: Point[], width: number, height: number, selected: boolean, showLabel = true, customLabel?: string, labelY?: number) {
     if (!points.length) return;
     const [a, b, c] = points;
     const { tool, color, lineStyle } = drawing;
@@ -141,8 +189,12 @@ export class ChartDrawingPrimitive implements ISeriesPrimitive<Time> {
       line(to, { x: to.x - size * Math.cos(angle + Math.PI / 6), y: to.y - size * Math.sin(angle + Math.PI / 6) });
     };
     const label = (text: string, x: number, y: number) => {
-      ctx.save(); ctx.setLineDash([]); ctx.font = "11px sans-serif"; ctx.fillStyle = color;
-      ctx.fillText(text, Math.max(4, Math.min(width - 150, x + 6)), Math.max(14, Math.min(height - 4, y - 6))); ctx.restore();
+      const textX = Math.max(4, Math.min(width - 150, x + 6)), textY = Math.max(13, Math.min(height - 4, labelY ?? y));
+      ctx.save(); ctx.setLineDash([]); ctx.font = "600 11px sans-serif";
+      const measuredWidth = ctx.measureText(text)?.width;
+      const textWidth = Number.isFinite(measuredWidth) ? measuredWidth : text.length * 6;
+      ctx.fillStyle = "rgba(8,13,18,0.88)"; ctx.fillRect(textX - 3, textY - 11, textWidth + 7, 15);
+      ctx.fillStyle = color; ctx.fillText(text, textX, textY); ctx.restore();
     };
 
     if (["horizontal_line", "support_level", "resistance_level", "stop_level", "target_level"].includes(tool)) {

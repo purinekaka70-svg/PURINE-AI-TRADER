@@ -675,6 +675,18 @@ test("chart series primitive maps drawing anchors, renders and supports hit test
   const offChartContext = new Proxy({}, { get: (_target, key) => (..._args: unknown[]) => { offChartCalls.push(String(key)); return undefined; }, set: () => true }) as unknown as CanvasRenderingContext2D;
   offChartTimePrimitive.draw(offChartContext, 600, 300);
   assert.ok(offChartCalls.includes("stroke"), "horizontal scanner levels render even when their anchor timestamp is outside the loaded chart range");
+  const labelPrimitive = new ChartDrawingPrimitive();
+  labelPrimitive.attached({ chart, series, requestUpdate() {} } as never);
+  labelPrimitive.setAutomaticDrawings([
+    { id: "scan-MAJOR_SUPPORT-1", tool: "support_level", anchors: [{ epoch: 1000, price: 120 }], color: "#38c99a", width: 2, lineStyle: "solid", locked: true },
+    { id: "scan-MINOR_SUPPORT-2", tool: "support_level", anchors: [{ epoch: 1010, price: 120 }], color: "#73a992", width: 1, lineStyle: "dashed", locked: true },
+    { id: "scan-MAJOR_RESISTANCE-3", tool: "resistance_level", anchors: [{ epoch: 1020, price: 120 }], color: "#ef817b", width: 2, lineStyle: "solid", locked: true },
+  ]);
+  const renderedLabels: { text: string; y: number }[] = [];
+  const labelContext = new Proxy({}, { get: (_target, key) => key === "measureText" ? () => ({ width: 40 }) : key === "fillText" ? (text: string, _x: number, y: number) => renderedLabels.push({ text, y }) : () => undefined, set: () => true }) as unknown as CanvasRenderingContext2D;
+  labelPrimitive.draw(labelContext, 600, 300);
+  assert.deepEqual(renderedLabels.map(item => item.text), ["MAJOR SUPPORT", "MINOR SUPPORT", "MAJOR RESISTANCE"]);
+  assert.ok(renderedLabels[1].y - renderedLabels[0].y >= 14 && renderedLabels[2].y - renderedLabels[1].y >= 14, "nearby scanner labels should be stacked with readable spacing");
 });
 
 test("saved drawings are user and market scoped, chart anchored, and only contextual for AI", () => {

@@ -495,6 +495,9 @@ test("Demo manual and AI close paths verify an open sellable contract and use co
   assert.match(terminal, /const timer = setInterval\(\(\) => void monitor\(\), 10000\)/);
   assert.match(terminal, /snapshot\?\.expiresAt \? snapshot\.expiresAt \* 1000/);
   assert.match(terminal, /timeRemaining\(trade, snapshot\)/);
+  assert.match(terminal, /function OpenTradeCard/);
+  assert.match(terminal, /CLOSE TRADE AT DERIV PRICE/);
+  assert.match(terminal, /openTradesForSelectedMarket = demoTrades\.filter\(trade => trade\.status === "open" && trade\.market_symbol === symbol && trade\.account_id === selectedDemoAccountId\)/);
   assert.match(terminal, /Close contract/);
 });
 

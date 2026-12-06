@@ -9,6 +9,19 @@
 .trade-panel-title{padding-bottom:13px}
 .trade-panel-title h2{font-size:20px}
 .trade-order-fields{grid-template-columns:1fr 1fr;gap:12px}
+.trade-open-position{display:grid;gap:9px;padding:11px;border:1px solid #2d7861;border-radius:6px;background:#0c211b}
+.trade-open-position.fall{border-color:#87544f;background:#211615}
+.trade-open-position-head,.trade-open-position-metrics{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.trade-open-position-head span{color:#61d5a8;font-size:10px;font-weight:800;letter-spacing:.35px}
+.trade-open-position.fall .trade-open-position-head span{color:#e58f86}
+.trade-open-position-head i{display:inline-block;width:7px;height:7px;margin-right:5px;border-radius:50%;background:#35ce99;box-shadow:0 0 8px #35ce9980}
+.trade-open-position.fall .trade-open-position-head i{background:#e47770;box-shadow:0 0 8px #e4777080}
+.trade-open-position-head>b{color:#d5cba7;font-size:11px;font-variant-numeric:tabular-nums}
+.trade-open-position-metrics>span{display:grid;gap:4px;color:#98a5a6;font-size:9px}
+.trade-open-position-metrics b{color:#eee;font-size:11px}
+.trade-open-position-metrics b.profit{color:#55d1a2}.trade-open-position-metrics b.loss{color:#eb8a82}.trade-open-position-metrics b.pending{color:#c7b875}
+.trade-open-position>button{min-height:37px;border:1px solid #81554d;border-radius:4px;background:#301c19;color:#f0a097;font:800 10px 'DM Sans';cursor:pointer}
+.trade-open-position>button:disabled{opacity:.55;cursor:wait}
 .trade-order-settings{border:1px solid #29343c;border-radius:5px;background:#0c1116}
 .trade-order-settings>summary{display:flex;align-items:center;gap:8px;min-height:39px;padding:0 11px;color:#cbd3d6;font-size:11px;font-weight:650;cursor:pointer;list-style:none}
 .trade-order-settings>summary::-webkit-details-marker{display:none}

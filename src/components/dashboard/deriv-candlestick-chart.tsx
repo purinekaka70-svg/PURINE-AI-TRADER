@@ -356,7 +356,7 @@ export function DerivCandlestickChart({ symbol, timeframe, onTimeframeChange, ca
     for (const candle of candles) byTime.set(Number(candle.time), candle);
     const markers: SeriesMarker<Time>[] = [];
     const marketTrades = demoTrades.filter(trade => trade.market_symbol === symbol && trade.contract_id !== null).sort((a, b) => Date.parse(b.opened_at ?? b.closed_at ?? "") - Date.parse(a.opened_at ?? a.closed_at ?? ""));
-    const visibleTrades = [...marketTrades.filter(trade => trade.status === "open"), ...marketTrades.filter(trade => trade.status !== "open").slice(0, 1)];
+    const visibleTrades = [...marketTrades.filter(trade => trade.status === "open").slice(0, 1), ...marketTrades.filter(trade => trade.status !== "open").slice(0, 1)];
     for (const trade of visibleTrades) {
       if (trade.contract_id === null) continue;
       for (const [stamp, text, color, markerId] of [

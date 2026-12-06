@@ -47,6 +47,23 @@
 .trade-status-details{margin-top:5px;color:#a8b3b1;font-size:10px}
 .trade-status-details>summary{cursor:pointer;color:#d2bd7c}
 .trade-status-details>p{margin:7px 0 0;color:#a8b3b1;font-size:10px;line-height:1.45}
+.trade-signal-card{display:grid;gap:9px;padding:12px;border:1px solid #303b40;border-radius:8px;background:#10171c;color:#e5ebeb}
+.trade-signal-card header{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.trade-signal-card header>div{display:grid;gap:4px}
+.trade-signal-card header small{color:#9ca9a8;font-size:9px;font-weight:700;letter-spacing:.6px}
+.trade-signal-card header b{font-size:17px;line-height:1.15}
+.trade-signal-card header>span{color:#f0d27b;font-size:15px;font-weight:700;font-variant-numeric:tabular-nums}
+.trade-signal-card.rise header b{color:#56d7aa}.trade-signal-card.fall header b{color:#ef8b82}.trade-signal-card.wait header b{color:#d9c27b}
+.trade-signal-card>p{margin:0;color:#b4c0bf;font-size:11px;line-height:1.4}
+.trade-signal-levels{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+.trade-signal-levels>span{display:grid;gap:4px;min-width:0;padding:7px 8px;border:1px solid #29353a;border-radius:5px;background:#0c1216;color:#899797;font-size:8px;font-weight:700;letter-spacing:.45px}
+.trade-signal-levels b{overflow-wrap:anywhere;color:#e2e9e8;font-size:11px;font-weight:650;letter-spacing:0;font-variant-numeric:tabular-nums}
+.trade-signal-card>details{border-top:1px solid #28343a;padding-top:7px}
+.trade-signal-card>details>summary{cursor:pointer;color:#c9b977;font-size:9px;font-weight:650}
+.trade-signal-card>details p,.trade-signal-card>details li{color:#9ba9a8;font-size:9px;line-height:1.45}
+.trade-signal-card>details ul{display:grid;gap:3px;margin:6px 0;padding-left:16px}
+.trade-signal-card>details small{display:block;margin-top:6px;color:#8d9b9a;font-size:8px;line-height:1.4}
+.trade-signal-card .scanner-entry-alert{display:grid;gap:6px;margin:0;padding:9px;border-radius:5px}
 .trade-personal-learning{display:grid;gap:5px;padding:10px 12px;border:1px solid #34433d;border-radius:5px;background:#0e1714;color:#b8c8bf;font-size:10px}
 .trade-personal-learning>summary{cursor:pointer;color:#6cdbb0;font-size:10px;font-weight:700}
 .trade-personal-learning small{color:#899b91;font-size:9px;line-height:1.45}

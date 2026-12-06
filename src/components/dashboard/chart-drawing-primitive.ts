@@ -55,7 +55,11 @@ export class ChartDrawingPrimitive implements ISeriesPrimitive<Time> {
   updateAllViews() {}
   paneViews(): readonly IPrimitivePaneView[] { return [this.view]; }
   setDrawings(drawings: ChartDrawing[]) { this.drawings = drawings; this.requestUpdate?.(); }
-  setAutomaticDrawings(drawings: ChartDrawing[]) { this.automaticDrawings = drawings; this.requestUpdate?.(); }
+  setAutomaticDrawings(drawings: ChartDrawing[]) {
+    const chartEssential = /^(?:scan-MAJOR_(?:SUPPORT|RESISTANCE)-|scan-(?:RISE|FALL)-(?:zone|confirmation|invalidation|target)-|scan-entry-(?:RISE|FALL)-)/;
+    this.automaticDrawings = drawings.filter(drawing => chartEssential.test(drawing.id));
+    this.requestUpdate?.();
+  }
   setPreview(preview: ChartDrawing | null) { this.preview = preview; this.requestUpdate?.(); }
   setSelected(id: string | null) { this.selectedId = id; this.requestUpdate?.(); }
   setVisible(visible: boolean) { this.drawingsVisible = visible; this.requestUpdate?.(); }
@@ -133,40 +137,22 @@ export class ChartDrawingPrimitive implements ISeriesPrimitive<Time> {
         ctx.save(); ctx.strokeStyle = hexAlpha(drawing.color, 0.8); ctx.lineWidth = 1; ctx.setLineDash([]);
         ctx.beginPath(); ctx.moveTo(4, anchorY); ctx.lineTo(4, labelY); ctx.stroke(); ctx.restore();
       }
-      this.drawOne(ctx, drawing, points as Point[], width, height, drawing.id === this.selectedId && this.drawings.some(item => item.id === drawing.id), true, this.labelFor(drawing), labelY);
+      const label = this.labelFor(drawing);
+      this.drawOne(ctx, drawing, points as Point[], width, height, drawing.id === this.selectedId && this.drawings.some(item => item.id === drawing.id), !automatic || label !== undefined, label, labelY);
     }
   }
 
   private automaticLabel(id: string) {
-    const level = /^scan-(MAJOR|MINOR)_(SUPPORT|RESISTANCE)-/.exec(id);
-    if (level) return `${level[1]} ${level[2]}`;
-    if (id.startsWith("scan-liquidity-RISE-")) return "RISE LIQUIDITY";
-    if (id.startsWith("scan-liquidity-FALL-")) return "FALL LIQUIDITY";
-    if (id.startsWith("scan-swing-high-")) return "SWING HIGH";
-    if (id.startsWith("scan-swing-low-")) return "SWING LOW";
-    if (id.startsWith("scan-uptrend-")) return "UPTREND";
-    if (id.startsWith("scan-downtrend-")) return "DOWNTREND";
-    if (id.startsWith("scan-channel-")) return "TREND CHANNEL";
-    if (id.startsWith("scan-range-high-")) return "RANGE HIGH";
-    if (id.startsWith("scan-range-low-")) return "RANGE LOW";
-    if (id.startsWith("scan-breakout-")) return "BREAKOUT";
-    if (id.startsWith("scan-breakdown-")) return "BREAKDOWN";
-    if (id.startsWith("scan-fall-stop-")) return "FALL STOP";
-    if (id.startsWith("scan-rise-stop-")) return "RISE STOP";
-    if (id.startsWith("scan-fall-target-")) return "FALL TARGET";
-    if (id.startsWith("scan-rise-target-")) return "RISE TARGET";
-    const entry = /^scan-entry-(RISE|FALL)-(\d+)-/.exec(id);
-    if (entry) return `${entry[1]} ENTRY · ${entry[2]}M`;
-    const setup = /^scan-(RISE|FALL)-(zone|confirmation|invalidation|target)-/.exec(id);
-    if (setup) return `${setup[1]} ${({ zone: "ENTRY ZONE", confirmation: "CONFIRM", invalidation: "STOP", target: "TARGET" } as const)[setup[2] as "zone" | "confirmation" | "invalidation" | "target"]}`;
-    if (id.startsWith("scan-bullish")) return "BULLISH STRUCTURE BREAK";
-    if (id.startsWith("scan-bearish")) return "BEARISH STRUCTURE BREAK";
+    const level = /^scan-MAJOR_(SUPPORT|RESISTANCE)-/.exec(id);
+    if (level) return level[1] === "SUPPORT" ? "SUPPORT" : "RESISTANCE";
+    const setup = /^scan-(RISE|FALL)-(zone|target)-/.exec(id);
+    if (setup) return setup[2] === "zone" ? `${setup[1]} ENTRY ZONE` : `${setup[1]} TARGET`;
     return undefined;
   }
 
   private labelFor(drawing: ChartDrawing) {
-    return this.automaticLabel(drawing.id)
-      ?? (drawing.tool === "horizontal_line" ? undefined : drawing.tool.replaceAll("_", " ").toUpperCase());
+    if (this.automaticDrawings.includes(drawing)) return this.automaticLabel(drawing.id);
+    return drawing.tool === "horizontal_line" ? undefined : drawing.tool.replaceAll("_", " ").toUpperCase();
   }
 
   private drawOne(ctx: CanvasRenderingContext2D, drawing: ChartDrawing, points: Point[], width: number, height: number, selected: boolean, showLabel = true, customLabel?: string, labelY?: number) {

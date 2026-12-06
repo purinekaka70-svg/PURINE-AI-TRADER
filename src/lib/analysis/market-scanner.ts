@@ -289,5 +289,8 @@ export function scanMarketStructure(input: {
     `RISE technical confluence ${rise.qualityScore}/100; this is not a probability or a guarantee.`,
     `FALL technical confluence ${fall.qualityScore}/100; this is not a probability or a guarantee.`,
   ];
-  return { market: input.market, scannedAt: now, durationMinutes, currentPrice: current, timeframeSeconds: input.timeframeSeconds, forecastTimeframeSeconds: input.forecastTimeframeSeconds ?? input.timeframeSeconds, tickCount: ticks.length, candleCount: candles.length, analyzedTimeframes: input.analyzedTimeframes ?? [input.timeframeSeconds], trend, support, resistance, structure, marketStructure, momentum, approachingLevel, breakout, reversal, setups: { RISE: rise, FALL: fall }, drawings, findings, expiresAt };
+  const chartDirection = input.centralDirection;
+  const chartDrawings = drawings.filter(drawing => /^scan-MAJOR_(SUPPORT|RESISTANCE)-/.test(drawing.id)
+    || (chartDirection === "RISE" || chartDirection === "FALL") && new RegExp(`^scan-${chartDirection}-(zone|confirmation|invalidation|target)-`).test(drawing.id));
+  return { market: input.market, scannedAt: now, durationMinutes, currentPrice: current, timeframeSeconds: input.timeframeSeconds, forecastTimeframeSeconds: input.forecastTimeframeSeconds ?? input.timeframeSeconds, tickCount: ticks.length, candleCount: candles.length, analyzedTimeframes: input.analyzedTimeframes ?? [input.timeframeSeconds], trend, support, resistance, structure, marketStructure, momentum, approachingLevel, breakout, reversal, setups: { RISE: rise, FALL: fall }, drawings: chartDrawings, findings, expiresAt };
 }

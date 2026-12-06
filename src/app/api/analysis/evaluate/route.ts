@@ -101,7 +101,7 @@ export async function POST(request: Request) {
       sessionLimits: "ENFORCED_BY_DERIV_DEMO_RISK_ENGINE",
     },
   });
-  const marketScan = scanMarketStructure({ market: parsed.data.symbol, timeframeSeconds: parsed.data.timeframe, ticks: marketData.ticks, candles, analysis, centralDirection: provisionalDecision.direction, timeframeAligned: timeframeConfirmation.status === "ALIGNED", analyzedTimeframes: timeframes.filter(period => (marketData.candlesByTimeframe[period]?.length ?? 0) > 0), now: latest.epoch });
+  const marketScan = scanMarketStructure({ market: parsed.data.symbol, timeframeSeconds: parsed.data.timeframe, durationMinutes: parsed.data.durationMinutes, ticks: marketData.ticks, candles, analysis, centralDirection: provisionalDecision.direction, timeframeAligned: timeframeConfirmation.status === "ALIGNED", analyzedTimeframes: timeframes.filter(period => (marketData.candlesByTimeframe[period]?.length ?? 0) > 0), now: latest.epoch });
   const entrySetup = provisionalDecision.direction === "RISE" || provisionalDecision.direction === "FALL" ? marketScan?.setups[provisionalDecision.direction] ?? null : null;
   const decision = requireConfirmedEntry(provisionalDecision, entrySetup);
   const finalAnalysis = { ...analysis, direction: decision.direction, evidenceScore: decision.direction === "WAIT" ? 0 : analysis.evidenceScore, rejectionReasons: decision.rejectionReasons, explanation: decision.explanation };

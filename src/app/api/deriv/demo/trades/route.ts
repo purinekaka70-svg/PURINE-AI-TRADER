@@ -78,7 +78,7 @@ export async function POST(request: Request) {
   if (!signal.data_verified || signal.outcome || !["RISE", "FALL"].includes(signal.direction) || ["high", "unassessed"].includes(signal.risk_level) || signalAgeMs < -5000 || signalAgeMs > 45000) return NextResponse.json({ error: "Only a fresh, server-verified, unresolved, non-high-risk RISE/FALL signal can be executed." }, { status: 422 });
   if (signal.direction !== parsed.data.direction) return NextResponse.json({ error: "Requested direction does not match the authoritative signal." }, { status: 422 });
   let authoritative;
-  try { authoritative = await fetchAuthoritativeDerivDecision(signal.market_symbol, Number(signal.timeframe_seconds ?? 60)); }
+  try { authoritative = await fetchAuthoritativeDerivDecision(signal.market_symbol, Number(signal.timeframe_seconds ?? 60), Number(signal.duration_minutes ?? parsed.data.durationMinutes)); }
   catch { return NextResponse.json({ error: "Fresh authoritative Deriv analysis is unavailable. No quote was requested." }, { status: 502 }); }
   const currentSetup = authoritative.decision.direction === "RISE" || authoritative.decision.direction === "FALL" ? authoritative.marketScan?.setups[authoritative.decision.direction] : null;
   if (!authorizeTradeDirection({ decision: authoritative.decision.direction, requested: signal.direction, entryStatus: currentSetup?.status, fresh: signalAgeMs >= -5000 && signalAgeMs <= 45000 && Date.now() < new Date(authoritative.decision.expiresAt).getTime(), dataVerified: authoritative.decision.apiVerification === "VERIFIED", risk: authoritative.analysis.risk })) return NextResponse.json({ error: "Current verified analysis no longer confirms this direction and entry. Rescan before requesting a quote." }, { status: 422 });

@@ -18,6 +18,7 @@ export type EntrySetup = {
 export type MarketScan = {
   market: string;
   scannedAt: number;
+  durationMinutes: number;
   currentPrice: number;
   timeframeSeconds: number;
   tickCount: number;
@@ -71,9 +72,9 @@ function pivotLevels(candles: CandleObservation[], currentPrice: number, atr: nu
 }
 
 function setup(direction: "RISE" | "FALL", input: {
-  current: number; level: ScannerLevel | null; nextTarget: ScannerLevel | null; atr: number; analysis: Analysis; centralDirection: Direction; timeframeAligned: boolean; latest: CandleObservation; previous: CandleObservation; expiresAt: number;
+  current: number; level: ScannerLevel | null; nextTarget: ScannerLevel | null; atr: number; analysis: Analysis; centralDirection: Direction; timeframeAligned: boolean; latest: CandleObservation; previous: CandleObservation; expiresAt: number; now: number;
 }): EntrySetup {
-  const { current, level, nextTarget, atr, analysis, centralDirection, timeframeAligned, latest, previous, expiresAt } = input;
+  const { current, level, nextTarget, atr, analysis, centralDirection, timeframeAligned, latest, previous, expiresAt, now } = input;
   if (!level || !Number.isFinite(atr) || atr <= 0) return { direction, status: "WAIT", entryLow: null, entryHigh: null, confirmationPrice: null, invalidationPrice: null, targetPrice: null, trigger: "Wait for verified swing levels and ATR.", reason: "Insufficient candle structure to define a bounded entry zone.", expiresAt };
   const sign = direction === "RISE" ? 1 : -1;
   const zoneLow = direction === "RISE" ? level.price : level.price - atr * 0.2;
@@ -89,22 +90,22 @@ function setup(direction: "RISE" | "FALL", input: {
   const priceConfirms = direction === "RISE" ? current >= confirmationPrice : current <= confirmationPrice;
   const priceSign = Math.sign(analysis.momentumBps ?? 0);
   const invalidated = direction === "RISE" ? current <= invalidationPrice : current >= invalidationPrice;
-  const alreadyPassed = direction === "RISE" ? current > zoneHigh + atr * 0.65 : current < zoneLow - atr * 0.65;
+  const movedAway = direction === "RISE" ? current > zoneHigh + atr * 0.65 : current < zoneLow - atr * 0.65;
   const near = current >= zoneLow - atr * 0.35 && current <= zoneHigh + atr * 0.35;
-  const confirmed = !invalidated && !alreadyPassed && near && priceConfirms && (candleConfirms || continuationConfirms)
+  const confirmed = !invalidated && !movedAway && near && priceConfirms && (candleConfirms || continuationConfirms)
     && priceSign === sign && centralDirection === direction && timeframeAligned && analysis.risk !== "high" && analysis.risk !== "unassessed";
-  const status: EntrySetup["status"] = invalidated ? "INVALIDATED" : alreadyPassed ? "EXPIRED" : confirmed ? "CONFIRMED" : near && (candleConfirms || continuationConfirms) ? "CONFIRMATION_PENDING" : near ? "APPROACHING" : "POTENTIAL";
+  const status: EntrySetup["status"] = now >= expiresAt ? "EXPIRED" : invalidated ? "INVALIDATED" : confirmed ? "CONFIRMED" : near && (candleConfirms || continuationConfirms) ? "CONFIRMATION_PENDING" : near ? "APPROACHING" : "POTENTIAL";
   const reason = status === "CONFIRMED" ? "Price is in the planned zone; a confirming reversal or trend-continuation candle, momentum, central decision, and higher-timeframe check agree."
     : status === "INVALIDATED" ? "Price crossed the setup invalidation level."
-      : status === "EXPIRED" ? "Price has moved beyond the planned entry zone; do not chase this setup."
+      : status === "EXPIRED" ? "The selected contract horizon has elapsed; rescan before using this setup."
         : status === "APPROACHING" ? "Price is approaching the level; candle and central confirmation are still required."
-          : status === "CONFIRMATION_PENDING" ? "A candle rejection is visible, but central and timeframe confirmation are incomplete."
-            : "Monitor the swing level; no entry trigger is confirmed.";
-  return { direction, status, entryLow: zoneLow, entryHigh: zoneHigh, confirmationPrice, invalidationPrice, targetPrice: nextTarget?.price ?? (direction === "RISE" ? current + atr : current - atr), trigger: `Wait for a ${direction.toLowerCase()} rejection at ${level.price.toFixed(5)} and confirmation above/below ${confirmationPrice.toFixed(5)}.`, reason, expiresAt };
+          : status === "CONFIRMATION_PENDING" ? "A reversal or continuation candle is visible, but central and timeframe confirmation are incomplete."
+            : movedAway ? `Price moved away from the ${direction.toLowerCase()} zone. Keep this plan open for a retest; do not chase the current price.` : "Monitor the swing level; no entry trigger is confirmed.";
+  return { direction, status, entryLow: zoneLow, entryHigh: zoneHigh, confirmationPrice, invalidationPrice, targetPrice: nextTarget?.price ?? (direction === "RISE" ? current + atr : current - atr), trigger: `Entry only on a ${direction.toLowerCase()} retest of ${level.price.toFixed(5)} with price ${direction === "RISE" ? "above" : "below"} ${confirmationPrice.toFixed(5)} and a confirming candle.`, reason, expiresAt };
 }
 
 export function scanMarketStructure(input: {
-  market: string; timeframeSeconds: number; ticks: TickObservation[]; candles: CandleObservation[]; analysis: Analysis; centralDirection: Direction; timeframeAligned: boolean; analyzedTimeframes?: number[]; now?: number;
+  market: string; timeframeSeconds: number; durationMinutes?: number; ticks: TickObservation[]; candles: CandleObservation[]; analysis: Analysis; centralDirection: Direction; timeframeAligned: boolean; analyzedTimeframes?: number[]; now?: number;
 }): MarketScan | null {
   const ticks = input.ticks.filter(tick => Number.isFinite(tick.quote) && Number.isInteger(tick.epoch)).sort((a, b) => a.epoch - b.epoch);
   const candles = input.candles.filter(candle => Number.isFinite(candle.close) && candle.epoch > 0).sort((a, b) => a.epoch - b.epoch);
@@ -135,9 +136,10 @@ export function scanMarketStructure(input: {
   const reversal = latest.close > latest.open && previous.close < previous.open ? "Bullish candle reversal attempt; requires follow-through." : latest.close < latest.open && previous.close > previous.open ? "Bearish candle reversal attempt; requires follow-through." : "No two-candle reversal pattern detected.";
   const topSupport = support[0] ?? null, nextSupport = support[1] ?? null;
   const topResistance = resistance[0] ?? null, nextResistance = resistance[1] ?? null;
-  const expiresAt = now + Math.max(input.timeframeSeconds * 3, 180);
-  const rise = setup("RISE", { current, level: topSupport, nextTarget: topResistance, atr, analysis: input.analysis, centralDirection: input.centralDirection, timeframeAligned: input.timeframeAligned, latest, previous, expiresAt });
-  const fall = setup("FALL", { current, level: topResistance, nextTarget: topSupport, atr, analysis: input.analysis, centralDirection: input.centralDirection, timeframeAligned: input.timeframeAligned, latest, previous, expiresAt });
+  const durationMinutes = input.durationMinutes ?? 1;
+  const expiresAt = now + durationMinutes * 60;
+  const rise = setup("RISE", { current, level: topSupport, nextTarget: topResistance, atr, analysis: input.analysis, centralDirection: input.centralDirection, timeframeAligned: input.timeframeAligned, latest, previous, expiresAt, now });
+  const fall = setup("FALL", { current, level: topResistance, nextTarget: topSupport, atr, analysis: input.analysis, centralDirection: input.centralDirection, timeframeAligned: input.timeframeAligned, latest, previous, expiresAt, now });
   const drawings: ChartDrawing[] = [];
   const addLevel = (level: ScannerLevel | null, label: string, color: string) => {
     if (!level) return;
@@ -188,5 +190,5 @@ export function scanMarketStructure(input: {
     `RISE ${rise.status.toLowerCase()}: ${rise.reason}`,
     `FALL ${fall.status.toLowerCase()}: ${fall.reason}`,
   ];
-  return { market: input.market, scannedAt: now, currentPrice: current, timeframeSeconds: input.timeframeSeconds, tickCount: ticks.length, candleCount: candles.length, analyzedTimeframes: input.analyzedTimeframes ?? [input.timeframeSeconds], trend, support, resistance, structure, momentum, approachingLevel, breakout, reversal, setups: { RISE: rise, FALL: fall }, drawings, findings, expiresAt };
+  return { market: input.market, scannedAt: now, durationMinutes, currentPrice: current, timeframeSeconds: input.timeframeSeconds, tickCount: ticks.length, candleCount: candles.length, analyzedTimeframes: input.analyzedTimeframes ?? [input.timeframeSeconds], trend, support, resistance, structure, momentum, approachingLevel, breakout, reversal, setups: { RISE: rise, FALL: fall }, drawings, findings, expiresAt };
 }

@@ -16,6 +16,7 @@ export function decideVerifiedMarket(input: {
   market: string;
   marketName: string;
   timeframeSeconds: number;
+  durationMinutes?: number;
   data: VerifiedMarketData;
   evaluatedAt?: string;
   historicalTicks?: TickObservation[];
@@ -33,17 +34,17 @@ export function decideVerifiedMarket(input: {
     expiresAt: new Date((latest.epoch + 45) * 1000).toISOString(), apiVerification: "VERIFIED", visualVerification: "NOT_SHARED",
     timeframeConfirmation, performance: input.performance ?? unknownPerformance, risk: input.risk ?? unknownRisk(analysis.risk), userAnnotations: input.userAnnotations,
   });
-  const marketScan = scanMarketStructure({ market: input.market, timeframeSeconds: input.timeframeSeconds, ticks: input.data.ticks, candles, analysis, centralDirection: provisional.direction, timeframeAligned: timeframeConfirmation.status === "ALIGNED", analyzedTimeframes: Object.keys(input.data.candlesByTimeframe).map(Number).filter(value => (input.data.candlesByTimeframe[value]?.length ?? 0) > 0), now: latest.epoch });
+  const marketScan = scanMarketStructure({ market: input.market, timeframeSeconds: input.timeframeSeconds, durationMinutes: input.durationMinutes, ticks: input.data.ticks, candles, analysis, centralDirection: provisional.direction, timeframeAligned: timeframeConfirmation.status === "ALIGNED", analyzedTimeframes: Object.keys(input.data.candlesByTimeframe).map(Number).filter(value => (input.data.candlesByTimeframe[value]?.length ?? 0) > 0), now: latest.epoch });
   const setup = provisional.direction === "RISE" || provisional.direction === "FALL" ? marketScan?.setups[provisional.direction] ?? null : null;
   const decision = requireConfirmedEntry(provisional, setup);
   const finalAnalysis = { ...analysis, direction: decision.direction, evidenceScore: decision.direction === "WAIT" ? 0 : analysis.evidenceScore, rejectionReasons: decision.rejectionReasons, explanation: decision.explanation };
   return { analysis: finalAnalysis, timeframeAnalyses, timeframeConfirmation, decision, marketScan, currentPrice: latest.quote, dataTimestamp: latest.epoch };
 }
 
-export async function fetchAuthoritativeDerivDecision(market: string, timeframeSeconds: number, nowMs = Date.now()) {
+export async function fetchAuthoritativeDerivDecision(market: string, timeframeSeconds: number, durationMinutes = 1, nowMs = Date.now()) {
   const timeframes = [...new Set([60, 300, 900, 3600, timeframeSeconds])];
   const data = await fetchDerivMultiTimeframeData(market, timeframes, 120, 500);
-  const result = decideVerifiedMarket({ market, marketName: market, timeframeSeconds, data });
+  const result = decideVerifiedMarket({ market, marketName: market, timeframeSeconds, durationMinutes, data });
   const now = Math.floor(nowMs / 1000);
   const latest = data.ticks.at(-1);
   const latestCandle = data.candlesByTimeframe[timeframeSeconds]?.at(-1);

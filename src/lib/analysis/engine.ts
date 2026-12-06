@@ -87,7 +87,6 @@ export function analyzeMarketData(input: { ticks: TickObservation[]; candles: Ca
   if(historicalHourBps!==null&&Math.sign(historicalHourBps)!==signs[0])reasons.push("Stored one-hour price movement conflicts with the short-term direction.");
   if(historicalDayBps!==null&&Math.sign(historicalDayBps)!==signs[0])reasons.push("Stored one-day price movement conflicts with the short-term direction.");
   if(rsi14!==null&&((signs[0]>0&&rsi14>=75)||(signs[0]<0&&rsi14<=25)))reasons.push("RSI is in an extreme zone against a fresh entry.");
-  if(structure==="range / mixed")reasons.push("Recent candle structure has no clear breakout or breakdown.");
   if(falseBreakout)reasons.push("A breakout attempt was rejected by the latest candle; wait for confirmation.");
   if(ema50!==null&&emaSlow!==null&&emaFast!==null&&Math.sign(emaSlow-ema50)!==Math.sign(emaFast-emaSlow))reasons.push("Short and long candle trend averages disagree.");
   if(macd!==null&&macdSignal!==null&&Math.sign(macd-macdSignal)!==signs[0])reasons.push("MACD momentum does not confirm the tick direction.");
@@ -95,8 +94,8 @@ export function analyzeMarketData(input: { ticks: TickObservation[]; candles: Ca
   if(!reasons.length&&ticks.length>=40&&candles.length>=30&&aligned){
     if(signs[0]>0&&structure==="higher-high breakout"&&rsi14!==null&&rsi14<75) evidence.push("Trend and candle structure agree on upward pressure.");
     else if(signs[0]<0&&structure==="lower-low breakdown"&&rsi14!==null&&rsi14>25) evidence.push("Trend and candle structure agree on downward pressure.");
-    else if (signs[0] > 0 && rsi14 !== null && rsi14 < 75 && emaFast! > emaSlow! && closes.at(-1)! >= emaFast! && momentumBps! > 0) evidence.push("Tick momentum and candle averages confirm upward continuation.");
-    else if (signs[0] < 0 && rsi14 !== null && rsi14 > 25 && emaFast! < emaSlow! && closes.at(-1)! <= emaFast! && momentumBps! < 0) evidence.push("Tick momentum and candle averages confirm downward continuation.");
+    else if (signs[0] > 0 && rsi14 !== null && rsi14 < 75 && emaFast! > emaSlow! && closes.at(-1)! >= emaFast! && momentumBps! > 0 && candlePattern.startsWith("bullish")) evidence.push("Tick momentum, candle averages, and the latest bullish candle confirm upward continuation.");
+    else if (signs[0] < 0 && rsi14 !== null && rsi14 > 25 && emaFast! < emaSlow! && closes.at(-1)! <= emaFast! && momentumBps! < 0 && candlePattern.startsWith("bearish")) evidence.push("Tick momentum, candle averages, and the latest bearish candle confirm downward continuation.");
     else reasons.push("A candle structure confirmation is missing.");
   }
   if(reasons.length)rejectionReasons.push(...reasons);

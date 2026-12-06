@@ -141,6 +141,22 @@ test("confirmed directional outputs require aligned tick, EMA, and structure evi
   }
 });
 
+test("aligned trend continuation can confirm when the latest candle is bullish without a breakout", () => {
+  const candles: CandleObservation[] = [];
+  for (let i = 0; i < 60; i++) {
+    let close = 100 + i * 0.055 + Math.sin(i * 1.1) * 0.28;
+    if (i === 59) close = candles[58].close + 0.04;
+    const open = i === 0 ? 100 : candles[i - 1].close;
+    candles.push({ epoch: 1_700_000_000 + i * 60, open, high: Math.max(open, close) + 0.03, low: Math.min(open, close) - 0.03, close });
+  }
+  candles[58] = { ...candles[58], high: candles[59].close + 0.05 };
+  const ticks: TickObservation[] = Array.from({ length: 60 }, (_, i) => ({ quote: 100 + i * 0.025 + Math.sin(i * 1.3) * 0.004, epoch: 1_700_000_000 + i }));
+  const result = analyzeMarketData({ ticks, candles });
+  assert.equal(result.structure, "range / mixed");
+  assert.equal(result.direction, "RISE", result.explanation);
+  assert.ok(result.evidence.some(item => item.includes("bullish candle confirm upward continuation")));
+});
+
 test("stored longer-horizon disagreement forces WAIT", () => {
   const { ticks, candles } = fixture();
   const currentEpoch = ticks.at(-1)!.epoch;
@@ -484,6 +500,25 @@ test("market scanner derives price levels and chart coordinates from verified ca
   assert.ok(scan.findings.some(item => item.includes("support")));
 });
 
+test("market scanner confirms bounded continuation entries when trend alignment is verified", () => {
+  const candles: CandleObservation[] = [];
+  let price = 100;
+  for (let i = 0; i < 50; i++) {
+    const open = price;
+    price += 0.06;
+    candles.push({ epoch: 1_700_000_000 + i * 60, open, high: price + 0.005, low: open - 0.005, close: price });
+  }
+  const ticks: TickObservation[] = Array.from({ length: 60 }, (_, i) => ({ quote: 102.5 + i * 0.01, epoch: 1_700_000_000 + i }));
+  const raw = analyzeMarketData({ ticks, candles });
+  const analysis = { ...raw, direction: "RISE" as const, risk: "low" as const, emaFast: ticks.at(-1)!.quote, emaSlow: ticks.at(-1)!.quote - 0.2, momentumBps: 0.1 };
+  const scan = scanMarketStructure({ market: "R_100", timeframeSeconds: 60, durationMinutes: 5, ticks, candles, analysis, centralDirection: "RISE", timeframeAligned: true, now: ticks.at(-1)!.epoch });
+  assert.ok(scan);
+  assert.equal(scan.durationMinutes, 5);
+  assert.equal(scan.setups.RISE.status, "CONFIRMED");
+  assert.match(scan.setups.RISE.trigger, /Trend continuation entry near EMA/);
+  assert.equal(scan.setups.RISE.expiresAt - scan.scannedAt, 300);
+});
+
 test("scanner outcome learning uses only observations after the scan timestamp", () => {
   const setup = { direction: "RISE" as const, status: "CONFIRMED" as const, entryLow: 100, entryHigh: 101, confirmationPrice: 100.5, invalidationPrice: 98, targetPrice: 104, trigger: "test", reason: "test", expiresAt: 160 };
   const outcome = evaluateSetupOutcome(setup, [{ epoch: 99, quote: 104 }, { epoch: 101, quote: 100.5 }, { epoch: 102, quote: 104 }], 100);
@@ -497,7 +532,7 @@ test("Trade monitoring repeats verified central scans and retains manual purchas
   const evaluation = readFileSync(join(process.cwd(), "src/app/api/analysis/evaluate/route.ts"), "utf8");
   const migration = readFileSync(join(process.cwd(), "supabase/migrations/20261206180000_market_scanner.sql"), "utf8");
   assert.match(terminal, /setInterval\(\(\) => void run\(\), 15_000\)/);
-  assert.match(terminal, /WAIT FOR ENTRY/);
+  assert.match(terminal, /MONITOR FOR ENTRY/);
   assert.match(terminal, /REVIEW ENTRY/);
   assert.match(terminal, /confirmDemoPurchase\(\)/);
   assert.match(evaluation, /fetchDerivMultiTimeframeData/);

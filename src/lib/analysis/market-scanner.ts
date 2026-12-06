@@ -75,33 +75,51 @@ function setup(direction: "RISE" | "FALL", input: {
   current: number; level: ScannerLevel | null; nextTarget: ScannerLevel | null; atr: number; analysis: Analysis; centralDirection: Direction; timeframeAligned: boolean; latest: CandleObservation; previous: CandleObservation; expiresAt: number; now: number;
 }): EntrySetup {
   const { current, level, nextTarget, atr, analysis, centralDirection, timeframeAligned, latest, previous, expiresAt, now } = input;
-  if (!level || !Number.isFinite(atr) || atr <= 0) return { direction, status: "WAIT", entryLow: null, entryHigh: null, confirmationPrice: null, invalidationPrice: null, targetPrice: null, trigger: "Wait for verified swing levels and ATR.", reason: "Insufficient candle structure to define a bounded entry zone.", expiresAt };
+  if (!Number.isFinite(atr) || atr <= 0) return { direction, status: "WAIT", entryLow: null, entryHigh: null, confirmationPrice: null, invalidationPrice: null, targetPrice: null, trigger: "Wait for verified swing levels and ATR.", reason: "Insufficient candle structure to define a bounded entry zone.", expiresAt };
   const sign = direction === "RISE" ? 1 : -1;
-  const zoneLow = direction === "RISE" ? level.price : level.price - atr * 0.2;
-  const zoneHigh = direction === "RISE" ? level.price + atr * 0.2 : level.price;
-  const confirmationPrice = direction === "RISE" ? level.price + atr * 0.12 : level.price - atr * 0.12;
-  const invalidationPrice = direction === "RISE" ? level.price - atr * 0.45 : level.price + atr * 0.45;
+  const emaPrice = analysis.emaFast;
+  const candleDirectional = direction === "RISE" ? latest.close > latest.open : latest.close < latest.open;
+  const continuationConfirms = candleDirectional && emaPrice !== null && analysis.emaSlow !== null
+    && (direction === "RISE" ? emaPrice > analysis.emaSlow : emaPrice < analysis.emaSlow)
+    && Math.sign(analysis.momentumBps ?? 0) === sign;
+  const continuationReady = continuationConfirms && centralDirection === direction && timeframeAligned
+    && analysis.risk !== "high" && analysis.risk !== "unassessed"
+    && emaPrice !== null && Math.abs(current - emaPrice) <= atr * 0.35;
+  const swingLevel = level?.price ?? null;
+  const swingZoneLow = swingLevel === null ? null : direction === "RISE" ? swingLevel : swingLevel - atr * 0.2;
+  const swingZoneHigh = swingLevel === null ? null : direction === "RISE" ? swingLevel + atr * 0.2 : swingLevel;
+  const swingNear = swingZoneLow !== null && swingZoneHigh !== null && current >= swingZoneLow - atr * 0.35 && current <= swingZoneHigh + atr * 0.35;
+  const continuationEntry = continuationReady && !swingNear;
+  if (swingLevel === null && !continuationReady) return { direction, status: "WAIT", entryLow: null, entryHigh: null, confirmationPrice: null, invalidationPrice: null, targetPrice: null, trigger: "Wait for a verified swing level or aligned trend continuation.", reason: "The current data does not define a bounded swing or continuation entry.", expiresAt };
+  const referencePrice = swingLevel ?? emaPrice!;
+  const zoneLow = continuationEntry ? direction === "RISE" ? emaPrice! - atr * 0.12 : emaPrice! - atr * 0.06 : swingZoneLow!;
+  const zoneHigh = continuationEntry ? direction === "RISE" ? emaPrice! + atr * 0.06 : emaPrice! + atr * 0.12 : swingZoneHigh!;
+  const confirmationPrice = continuationEntry ? emaPrice! : direction === "RISE" ? referencePrice + atr * 0.12 : referencePrice - atr * 0.12;
+  const invalidationPrice = continuationEntry ? direction === "RISE" ? emaPrice! - atr * 0.45 : emaPrice! + atr * 0.45 : direction === "RISE" ? referencePrice - atr * 0.45 : referencePrice + atr * 0.45;
   const candleConfirms = direction === "RISE"
     ? latest.close > latest.open && (latest.close > previous.high || (previous.close < previous.open && latest.close >= previous.open && latest.open <= previous.close))
     : latest.close < latest.open && (latest.close < previous.low || (previous.close > previous.open && latest.open >= previous.close && latest.close <= previous.open));
-  const continuationConfirms = direction === "RISE"
-    ? latest.close > latest.open && analysis.emaFast !== null && analysis.emaSlow !== null && analysis.emaFast > analysis.emaSlow && (analysis.momentumBps ?? 0) > 0
-    : latest.close < latest.open && analysis.emaFast !== null && analysis.emaSlow !== null && analysis.emaFast < analysis.emaSlow && (analysis.momentumBps ?? 0) < 0;
   const priceConfirms = direction === "RISE" ? current >= confirmationPrice : current <= confirmationPrice;
   const priceSign = Math.sign(analysis.momentumBps ?? 0);
   const invalidated = direction === "RISE" ? current <= invalidationPrice : current >= invalidationPrice;
-  const movedAway = direction === "RISE" ? current > zoneHigh + atr * 0.65 : current < zoneLow - atr * 0.65;
-  const near = current >= zoneLow - atr * 0.35 && current <= zoneHigh + atr * 0.35;
-  const confirmed = !invalidated && !movedAway && near && priceConfirms && (candleConfirms || continuationConfirms)
-    && priceSign === sign && centralDirection === direction && timeframeAligned && analysis.risk !== "high" && analysis.risk !== "unassessed";
+  const movedAway = !continuationEntry && (direction === "RISE" ? current > zoneHigh + atr * 0.65 : current < zoneLow - atr * 0.65);
+  const near = continuationEntry ? current >= zoneLow - atr * 0.23 && current <= zoneHigh + atr * 0.23 : swingNear;
+  const confirmed = continuationEntry
+    ? continuationReady && !invalidated && near && priceConfirms && priceSign === sign
+    : !invalidated && !movedAway && near && priceConfirms && (candleConfirms || continuationConfirms)
+      && priceSign === sign && centralDirection === direction && timeframeAligned && analysis.risk !== "high" && analysis.risk !== "unassessed";
   const status: EntrySetup["status"] = now >= expiresAt ? "EXPIRED" : invalidated ? "INVALIDATED" : confirmed ? "CONFIRMED" : near && (candleConfirms || continuationConfirms) ? "CONFIRMATION_PENDING" : near ? "APPROACHING" : "POTENTIAL";
   const reason = status === "CONFIRMED" ? "Price is in the planned zone; a confirming reversal or trend-continuation candle, momentum, central decision, and higher-timeframe check agree."
     : status === "INVALIDATED" ? "Price crossed the setup invalidation level."
       : status === "EXPIRED" ? "The selected contract horizon has elapsed; rescan before using this setup."
         : status === "APPROACHING" ? "Price is approaching the level; candle and central confirmation are still required."
           : status === "CONFIRMATION_PENDING" ? "A reversal or continuation candle is visible, but central and timeframe confirmation are incomplete."
-            : movedAway ? `Price moved away from the ${direction.toLowerCase()} zone. Keep this plan open for a retest; do not chase the current price.` : "Monitor the swing level; no entry trigger is confirmed.";
-  return { direction, status, entryLow: zoneLow, entryHigh: zoneHigh, confirmationPrice, invalidationPrice, targetPrice: nextTarget?.price ?? (direction === "RISE" ? current + atr : current - atr), trigger: `Entry only on a ${direction.toLowerCase()} retest of ${level.price.toFixed(5)} with price ${direction === "RISE" ? "above" : "below"} ${confirmationPrice.toFixed(5)} and a confirming candle.`, reason, expiresAt };
+          : movedAway ? `Price moved away from the ${direction.toLowerCase()} swing zone. Keep this plan open for a retest; do not chase the current price.` : "Monitor the swing level; no entry trigger is confirmed.";
+  const target = nextTarget && (direction === "RISE" ? nextTarget.price > current : nextTarget.price < current) ? nextTarget.price : direction === "RISE" ? current + atr : current - atr;
+  const trigger = continuationEntry
+    ? `Trend continuation entry near EMA(9) ${confirmationPrice.toFixed(5)} after a ${direction.toLowerCase()} candle and matching live momentum.`
+    : `Entry only on a ${direction.toLowerCase()} retest of ${referencePrice.toFixed(5)} with price ${direction === "RISE" ? "above" : "below"} ${confirmationPrice.toFixed(5)} and a confirming candle.`;
+  return { direction, status, entryLow: zoneLow, entryHigh: zoneHigh, confirmationPrice, invalidationPrice, targetPrice: target, trigger, reason, expiresAt };
 }
 
 export function scanMarketStructure(input: {

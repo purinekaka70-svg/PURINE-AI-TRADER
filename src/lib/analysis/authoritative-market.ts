@@ -27,7 +27,7 @@ export function decideVerifiedMarket(input: {
   const latest = input.data.ticks.at(-1);
   const candles = input.data.candlesByTimeframe[input.timeframeSeconds] ?? [];
   if (!latest || candles.length < 20) return null;
-  const { analysis, timeframeAnalyses, timeframeConfirmation } = analyzeAcrossTimeframes({ ticks: input.data.ticks, candlesByTimeframe: input.data.candlesByTimeframe, primaryTimeframe: input.timeframeSeconds, historicalTicks: input.historicalTicks });
+  const { analysis, timeframeAnalyses, timeframeConfirmation } = analyzeAcrossTimeframes({ ticks: input.data.ticks, candlesByTimeframe: input.data.candlesByTimeframe, primaryTimeframe: input.timeframeSeconds, contractDurationMinutes: input.durationMinutes, historicalTicks: input.historicalTicks });
   const evaluatedAt = input.evaluatedAt ?? new Date(latest.epoch * 1000).toISOString();
   const provisional = createCentralDecision({
     analysis, market: input.market, timeframeSeconds: input.timeframeSeconds, evaluatedAt,

@@ -89,7 +89,7 @@ export async function POST(request: Request) {
   catch { return NextResponse.json({ error: "Visual analysis was incomplete or uncertain. Decision remains WAIT." }, { status: 422 }); }
 
   let marketData: Awaited<ReturnType<typeof fetchDerivMultiTimeframeData>> | null = null;
-  let central = analyzeAcrossTimeframes({ ticks: [], candlesByTimeframe: {}, primaryTimeframe: expectedTimeframe });
+  let central = analyzeAcrossTimeframes({ ticks: [], candlesByTimeframe: {}, primaryTimeframe: expectedTimeframe, contractDurationMinutes: expectedDurationMinutes });
   let analysis = central.analysis;
   let apiFresh = false;
   try {
@@ -105,7 +105,7 @@ export async function POST(request: Request) {
       const historic = await Promise.all([3600, 86_400].map(age => supabase.from("market_snapshots").select("price,observed_at").eq("user_id", userId).eq("market_symbol", expectedSymbol).eq("source", "deriv_server_verified").lte("observed_at", new Date((latest.epoch - age) * 1000).toISOString()).order("observed_at", { ascending: false }).limit(1).maybeSingle()));
       const historicalTicks = historic.flatMap(row => row.data ? [{ quote: Number(row.data.price), epoch: Math.floor(new Date(row.data.observed_at).getTime() / 1000) }] : []);
       historicalTicks.push(latest);
-      central = analyzeAcrossTimeframes({ ticks: marketData.ticks, candlesByTimeframe: marketData.candlesByTimeframe, primaryTimeframe: expectedTimeframe, historicalTicks });
+      central = analyzeAcrossTimeframes({ ticks: marketData.ticks, candlesByTimeframe: marketData.candlesByTimeframe, primaryTimeframe: expectedTimeframe, contractDurationMinutes: expectedDurationMinutes, historicalTicks });
       analysis = central.analysis;
     }
   } catch { marketData = null; }

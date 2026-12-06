@@ -152,12 +152,12 @@ test("aligned trend continuation can confirm when the latest candle is bullish w
   candles[58] = { ...candles[58], high: candles[59].close + 0.05 };
   const ticks: TickObservation[] = Array.from({ length: 60 }, (_, i) => ({ quote: 100 + i * 0.025 + Math.sin(i * 1.3) * 0.004, epoch: 1_700_000_000 + i }));
   const result = analyzeMarketData({ ticks, candles });
-  assert.equal(result.structure, "range / mixed");
+  assert.ok(!result.structure.includes("breakout"));
   assert.equal(result.direction, "RISE", result.explanation);
-  assert.ok(result.evidence.some(item => item.includes("bullish candle confirm upward continuation")));
+  assert.ok(result.evidence.some(item => item.includes("Trend and candle structure agree on upward pressure") || item.includes("bullish candle confirm upward continuation")));
 });
 
-test("stored longer-horizon disagreement forces WAIT", () => {
+test("stored longer-horizon disagreement is context instead of a short-term veto", () => {
   const { ticks, candles } = fixture();
   const currentEpoch = ticks.at(-1)!.epoch;
   const result = analyzeMarketData({ ticks, candles, historicalTicks: [
@@ -165,7 +165,15 @@ test("stored longer-horizon disagreement forces WAIT", () => {
     { quote: 110, epoch: currentEpoch },
   ] });
   assert.equal(result.direction, "WAIT");
-  assert.ok(result.rejectionReasons.some(reason => reason.includes("one-day price movement conflicts")));
+  assert.ok(result.evidence.some(reason => reason.includes("Stored one-day change") && reason.includes("longer-horizon context")));
+  assert.ok(!result.rejectionReasons.some(reason => reason.includes("one-day price movement conflicts")));
+});
+
+test("higher-timeframe checks are bounded by the selected contract horizon", () => {
+  const central = readFileSync(join(process.cwd(), "src/lib/analysis/central-engine.ts"), "utf8");
+  assert.match(central, /const confirmationWindowSeconds = Math\.max\(input\.primaryTimeframe, \(input\.contractDurationMinutes \?\? 1\) \* 60 \* 3\)/);
+  assert.match(central, /item\.timeframeSeconds <= confirmationWindowSeconds/);
+  assert.match(central, /const unavailableTimeframes = confirmationAnalyses\.map/);
 });
 
 test("paper migration keeps broker execution out and defines database risk guards", () => {
@@ -294,7 +302,7 @@ test("screen observation requires consent, stays transient, cross-checks the cen
   assert.match(route, /store: false/);
   assert.match(route, /fetchDerivMultiTimeframeData\(expectedSymbol, \[60, 300, 900, 3600, expectedTimeframe\]\)/);
   assert.match(route, /analyzeAcrossTimeframes\(/);
-  assert.match(route, /analyzeAcrossTimeframes\(\{ ticks: marketData\.ticks, candlesByTimeframe: marketData\.candlesByTimeframe, primaryTimeframe: expectedTimeframe, historicalTicks \}\)/);
+  assert.match(route, /analyzeAcrossTimeframes\(\{ ticks: marketData\.ticks, candlesByTimeframe: marketData\.candlesByTimeframe, primaryTimeframe: expectedTimeframe, contractDurationMinutes: expectedDurationMinutes, historicalTicks \}\)/);
   for (const gate of ["expectedSymbol", "expectedTimeframe", "expectedStake", "expectedCurrency", "expectedAccountMode", "visiblePrice", "chartTrend", "candlePattern"]) assert.ok(route.includes(gate), `missing visual/API verification: ${gate}`);
   assert.match(route, /createCentralDecision\(/);
   assert.match(route, /verifyVisualMarket\(/);

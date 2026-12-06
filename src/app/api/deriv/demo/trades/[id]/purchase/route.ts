@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { derivContractTypeForDirection } from "@/lib/analysis/deriv-contracts";
 import { cookies } from "next/headers";
 import { z } from "zod";
 import { createClient } from "@/lib/supabase/server";
@@ -42,9 +43,9 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     return NextResponse.json({ error: "This proposal is expired or already submitted. Request a fresh quote; do not retry an uncertain purchase." }, { status: 409 });
   }
   const { data: signal } = await supabase.from("ai_signals").select("id,direction,evaluated_at,evaluated_epoch,timeframe_seconds,duration_minutes,strategy_version,data_verified,outcome").eq("id", trade.signal_id).eq("user_id", userId).maybeSingle();
-  const signalAgeMs = signal ? Date.now() - new Date(signal.evaluated_at).getTime() : Number.POSITIVE_INFINITY;
-  if (!signal || !signal.data_verified || signal.outcome || signalAgeMs < -5000 || signalAgeMs > 45000) { await rejectUnusedProposal("signal_stale_or_unverified"); return NextResponse.json({ error: "Signal is stale, unverified, or resolved. No purchase was sent; request a fresh scan and quote." }, { status: 422 }); }
-  if (signal.direction !== trade.direction || trade.contract_type !== (trade.direction === "RISE" ? "CALL" : "PUT") || trade.duration_unit !== "m" || Number(trade.duration_value) !== Number(signal.duration_minutes)) { await rejectUnusedProposal("proposal_context_mismatch"); return NextResponse.json({ error: "Proposal direction, contract type, or duration no longer matches the approved signal. No purchase was sent; request a fresh quote." }, { status: 422 }); }
+  if (!signal) { await rejectUnusedProposal("signal_missing"); return NextResponse.json({ error: "The scan linked to this quote is no longer available. No purchase was sent; create a new quote." }, { status: 422 }); }
+  if (!signal.data_verified || !["RISE", "FALL"].includes(signal.direction)) { await rejectUnusedProposal("signal_unverified"); return NextResponse.json({ error: "The scan linked to this quote is not verified as a RISE/FALL signal. No purchase was sent; create a new quote." }, { status: 422 }); }
+  if (signal.direction !== trade.direction || trade.contract_type !== derivContractTypeForDirection(trade.direction) || trade.duration_unit !== "m" || Number(trade.duration_value) !== Number(signal.duration_minutes)) { await rejectUnusedProposal("proposal_context_mismatch"); return NextResponse.json({ error: "Proposal direction, contract type, or duration no longer matches the approved signal. No purchase was sent; request a fresh quote." }, { status: 422 }); }
   const { data: calibrationRows, error: calibrationError } = await admin.from("ai_signals").select("direction,outcome,evaluated_epoch")
     .eq("user_id", userId).eq("market_symbol", trade.market_symbol).eq("timeframe_seconds", Number(signal.timeframe_seconds))
     .eq("duration_minutes", Number(signal.duration_minutes)).eq("strategy_version", signal.strategy_version).eq("data_verified", true)
@@ -62,7 +63,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   try { authoritative = await fetchAuthoritativeDerivDecision(trade.market_symbol, Number(signal.timeframe_seconds ?? 60), Number(signal.duration_minutes ?? 1)); }
   catch { await rejectUnusedProposal("fresh_analysis_unavailable"); return NextResponse.json({ error: "Fresh authoritative Deriv analysis is unavailable. No purchase was sent; scan again before placing another order." }, { status: 502 }); }
   const currentSetup = authoritative.decision.direction === "RISE" || authoritative.decision.direction === "FALL" ? authoritative.marketScan?.setups[authoritative.decision.direction] : null;
-  if (!authorizeTradeDirection({ decision: authoritative.decision.direction, requested: trade.direction, entryStatus: currentSetup?.status, fresh: signalAgeMs >= -5000 && signalAgeMs <= 45000 && Date.now() < new Date(authoritative.decision.expiresAt).getTime(), dataVerified: authoritative.decision.apiVerification === "VERIFIED" && signal.direction === trade.direction, risk: authoritative.analysis.risk })) { await rejectUnusedProposal("market_signal_changed"); return NextResponse.json({
+  if (!authorizeTradeDirection({ decision: authoritative.decision.direction, requested: trade.direction, entryStatus: currentSetup?.status, fresh: Date.now() < new Date(authoritative.decision.expiresAt).getTime(), dataVerified: authoritative.decision.apiVerification === "VERIFIED" && signal.direction === trade.direction, risk: authoritative.analysis.risk })) { await rejectUnusedProposal("market_signal_changed"); return NextResponse.json({
     error: `Market conditions changed during the order check. Latest direction: ${authoritative.decision.direction}; entry: ${currentSetup?.status ?? "not confirmed"}. No order was sent; the scan is updating.`,
     marketMoved: true,
     currentDirection: authoritative.decision.direction,

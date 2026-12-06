@@ -26,6 +26,7 @@ export type MarketScan = {
   durationMinutes: number;
   currentPrice: number;
   timeframeSeconds: number;
+  forecastTimeframeSeconds?: number;
   tickCount: number;
   candleCount: number;
   analyzedTimeframes: number[];
@@ -189,7 +190,7 @@ function setup(direction: "RISE" | "FALL", input: {
 }
 
 export function scanMarketStructure(input: {
-  market: string; timeframeSeconds: number; durationMinutes?: number; ticks: TickObservation[]; candles: CandleObservation[]; analysis: Analysis; centralDirection: Direction; timeframeAligned: boolean; timeframeAllowsEntry?: boolean; analyzedTimeframes?: number[]; now?: number;
+  market: string; timeframeSeconds: number; forecastTimeframeSeconds?: number; durationMinutes?: number; ticks: TickObservation[]; candles: CandleObservation[]; analysis: Analysis; centralDirection: Direction; timeframeAligned: boolean; timeframeAllowsEntry?: boolean; analyzedTimeframes?: number[]; now?: number;
 }): MarketScan | null {
   const ticks = input.ticks.filter(tick => Number.isFinite(tick.quote) && Number.isInteger(tick.epoch)).sort((a, b) => a.epoch - b.epoch);
   const candles = input.candles.filter(candle => Number.isFinite(candle.close) && candle.epoch > 0).sort((a, b) => a.epoch - b.epoch);
@@ -288,5 +289,5 @@ export function scanMarketStructure(input: {
     `RISE technical confluence ${rise.qualityScore}/100; this is not a probability or a guarantee.`,
     `FALL technical confluence ${fall.qualityScore}/100; this is not a probability or a guarantee.`,
   ];
-  return { market: input.market, scannedAt: now, durationMinutes, currentPrice: current, timeframeSeconds: input.timeframeSeconds, tickCount: ticks.length, candleCount: candles.length, analyzedTimeframes: input.analyzedTimeframes ?? [input.timeframeSeconds], trend, support, resistance, structure, marketStructure, momentum, approachingLevel, breakout, reversal, setups: { RISE: rise, FALL: fall }, drawings, findings, expiresAt };
+  return { market: input.market, scannedAt: now, durationMinutes, currentPrice: current, timeframeSeconds: input.timeframeSeconds, forecastTimeframeSeconds: input.forecastTimeframeSeconds ?? input.timeframeSeconds, tickCount: ticks.length, candleCount: candles.length, analyzedTimeframes: input.analyzedTimeframes ?? [input.timeframeSeconds], trend, support, resistance, structure, marketStructure, momentum, approachingLevel, breakout, reversal, setups: { RISE: rise, FALL: fall }, drawings, findings, expiresAt };
 }

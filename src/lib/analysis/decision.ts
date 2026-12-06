@@ -1,5 +1,6 @@
 import type { Analysis, Direction } from "./engine.ts";
 import type { ChartDrawing } from "../chart/drawings.ts";
+import { derivContractTypeForDirection } from "./deriv-contracts.ts";
 
 export type VerificationStatus = "VERIFIED" | "DISAGREEMENT" | "UNKNOWN" | "NOT_SHARED";
 export type PerformanceContext = {
@@ -79,7 +80,7 @@ export function createCentralDecision(input: {
     evaluatedAt: input.evaluatedAt,
     expiresAt: input.expiresAt,
     contractParameters: finalDirection === "WAIT" || !input.contract ? null : {
-      contractType: finalDirection === "RISE" ? "CALL" : "PUT",
+      contractType: derivContractTypeForDirection(finalDirection),
       ...input.contract,
     },
     explanation: finalDirection === "WAIT" && !verificationBlocksDirection && !timeframeBlocksDirection

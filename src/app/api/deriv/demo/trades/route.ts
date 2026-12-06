@@ -11,6 +11,7 @@ import { closeDerivSocket, openDerivDemoSocket, openDerivPublicSocket, requestDe
 import { centralSystemStatus } from "@/lib/analysis/system-status";
 import { readSafeJson } from "@/lib/http/safe-json";
 import { estimateEmpiricalDirectionalRates, evaluateFixedPayoutExpectedValue } from "@/lib/analysis/rise-fall-calibration";
+import { derivContractTypeForDirection } from "@/lib/analysis/deriv-contracts";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -146,7 +147,7 @@ export async function POST(request: Request) {
   const analysis = authoritative.analysis;
   if (analysis.direction !== signal.direction || analysis.risk === "high" || analysis.risk === "unassessed") return NextResponse.json({ error: "Current stored market evidence no longer confirms this signal. Wait for a new analysis." }, { status: 422 });
 
-  const contractType = analysis.direction === "RISE" ? "CALL" : "PUT";
+  const contractType = derivContractTypeForDirection(signalDirection);
   let socket: WebSocket | null = null;
   let tradeId: string | null = null;
   try {

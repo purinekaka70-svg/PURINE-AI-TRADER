@@ -26,7 +26,7 @@ export function decideVerifiedMarket(input: {
 }): AuthoritativeMarketResult | null {
   const latest = input.data.ticks.at(-1);
   if (!latest) return null;
-  const { analysis, timeframeAnalyses, timeframeConfirmation, closedCandlesByTimeframe } = analyzeAcrossTimeframes({ ticks: input.data.ticks, candlesByTimeframe: input.data.candlesByTimeframe, primaryTimeframe: input.timeframeSeconds, contractDurationMinutes: input.durationMinutes, historicalTicks: input.historicalTicks });
+  const { analysis, timeframeAnalyses, timeframeConfirmation, closedCandlesByTimeframe, forecastTimeframeSeconds } = analyzeAcrossTimeframes({ ticks: input.data.ticks, candlesByTimeframe: input.data.candlesByTimeframe, primaryTimeframe: input.timeframeSeconds, contractDurationMinutes: input.durationMinutes, historicalTicks: input.historicalTicks });
   const candles = closedCandlesByTimeframe[input.timeframeSeconds] ?? [];
   if (candles.length < 20) return null;
   const evaluatedAt = input.evaluatedAt ?? new Date(latest.epoch * 1000).toISOString();
@@ -38,7 +38,7 @@ export function decideVerifiedMarket(input: {
   const shortTermBias = inferShortTermBias(analysis);
   const scanDirection = provisional.direction === "WAIT" ? shortTermBias : provisional.direction;
   const timeframeAllowsEntry = timeframeConfirmation.status === "ALIGNED" || timeframeConfirmation.status === "NEUTRAL";
-  const marketScan = scanMarketStructure({ market: input.market, timeframeSeconds: input.timeframeSeconds, durationMinutes: input.durationMinutes, ticks: input.data.ticks, candles, analysis, centralDirection: scanDirection, timeframeAligned: timeframeConfirmation.status === "ALIGNED", timeframeAllowsEntry, analyzedTimeframes: Object.keys(closedCandlesByTimeframe).map(Number).filter(value => (closedCandlesByTimeframe[value]?.length ?? 0) > 0), now: latest.epoch });
+  const marketScan = scanMarketStructure({ market: input.market, timeframeSeconds: input.timeframeSeconds, forecastTimeframeSeconds, durationMinutes: input.durationMinutes, ticks: input.data.ticks, candles, analysis, centralDirection: scanDirection, timeframeAligned: timeframeConfirmation.status === "ALIGNED", timeframeAllowsEntry, analyzedTimeframes: Object.keys(closedCandlesByTimeframe).map(Number).filter(value => (closedCandlesByTimeframe[value]?.length ?? 0) > 0), now: latest.epoch });
   const setup = scanDirection === "RISE" || scanDirection === "FALL" ? marketScan?.setups[scanDirection] ?? null : null;
   const biasConfirmed = promoteConfirmedBiasEntry(provisional, shortTermBias, setup);
   const decision = requireConfirmedEntry(biasConfirmed, biasConfirmed.direction === "RISE" || biasConfirmed.direction === "FALL" ? marketScan?.setups[biasConfirmed.direction] ?? null : null);

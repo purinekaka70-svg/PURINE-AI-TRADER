@@ -4,7 +4,7 @@ export type TickObservation = { quote: number; epoch: number };
 export type CandleObservation = { epoch: number; open: number; high: number; low: number; close: number };
 export const DEFAULT_RULE_CONFIG: RuleConfig = { trendVolMultiplier: 2, volatilitySpikeMultiplier: 2.5, anomalyZThreshold: 3 };
 export type Analysis = {
-  direction: Direction; risk: "low" | "moderate" | "high" | "unassessed"; evidenceScore: number;
+  direction: Direction; directionBasis: "CONTRACT_HORIZON" | "SHORT_TERM"; risk: "low" | "moderate" | "high" | "unassessed"; evidenceScore: number;
   trendBps: number | null; momentumBps: number | null; volatilityBps: number | null; volatilityRatio: number | null; anomalyZ: number | null;
   support: number | null; resistance: number | null; evidence: string[]; rejectionReasons: string[]; invalidation: string[];
   emaFast: number | null; emaSlow: number | null; ema50: number | null; macd: number | null; macdSignal: number | null; bollingerPosition: number | null; trendStrength: number | null; falseBreakout: boolean; rsi14: number | null; atrPct: number | null; structure: string; candlePattern: string;
@@ -30,7 +30,7 @@ function rsi(values: number[]) {
 function validCandles(input: CandleObservation[]) {
   return input.filter(c => Number.isInteger(c.epoch) && [c.open,c.high,c.low,c.close].every(Number.isFinite) && c.low > 0 && c.high >= Math.max(c.open,c.close,c.low) && c.low <= Math.min(c.open,c.close,c.high)).sort((a,b)=>a.epoch-b.epoch).slice(-500);
 }
-export function analyzeMarketData(input: { ticks: TickObservation[]; candles: CandleObservation[]; historicalTicks?: TickObservation[]; config?: RuleConfig }): Analysis {
+export function analyzeMarketData(input: { ticks: TickObservation[]; candles: CandleObservation[]; historicalTicks?: TickObservation[]; config?: RuleConfig; contractHorizon?: boolean; contractHorizonMinutes?: number }): Analysis {
   const config = input.config ?? DEFAULT_RULE_CONFIG;
   // Deriv normally returns chronological observations, but persisted/replayed
   // inputs can arrive out of order. Sort before calculating windows so the
@@ -92,14 +92,20 @@ export function analyzeMarketData(input: { ticks: TickObservation[]; candles: Ca
   if(candles.length<30)reasons.push("At least 30 valid candles are required for multi-timeframe confirmation.");
   if(volatilityRatio!==null&&volatilityRatio>=config.volatilitySpikeMultiplier)reasons.push("Recent tick volatility is sharply elevated.");
   if(anomalyZ!==null&&Math.abs(anomalyZ)>=config.anomalyZThreshold)reasons.push("Latest tick return is an outlier versus this sample.");
-  if(atrPct!==null&&atrPct>1)reasons.push("Candle ATR exceeds 1% of price; wait for volatility to settle.");
+  const atrVolatilityLimitPct = input.contractHorizon ? 0.6 * Math.sqrt(Math.max(1, input.contractHorizonMinutes ?? 1)) : 0.6;
+  if(atrPct!==null&&atrPct>atrVolatilityLimitPct)reasons.push(`Candle ATR exceeds the ${input.contractHorizonMinutes ?? 1}-minute horizon volatility limit; wait for volatility to settle.`);
   const signs=[trendBps,momentumBps].map(v=>v===null?0:Math.sign(v)), candleTrend=emaFast!==null&&emaSlow!==null?Math.sign(emaFast-emaSlow):0;
-  const coreSigns=[signs[0],signs[1],candleTrend].filter(value=>value!==0);
+  const coreSigns = input.contractHorizon
+    ? [candleTrend, emaSlow !== null && ema50 !== null ? Math.sign(emaSlow - ema50) : 0, macd !== null && macdSignal !== null ? Math.sign(macd - macdSignal) : 0].filter(value => value !== 0)
+    : [signs[0],signs[1],candleTrend].filter(value=>value!==0);
   const upVotes=coreSigns.filter(value=>value>0).length, downVotes=coreSigns.filter(value=>value<0).length;
   const directionSign=upVotes>=2?1:downVotes>=2?-1:0;
   const aligned=directionSign!==0;
   if(!aligned)reasons.push("The 20-tick trend, 5-tick momentum, and candle EMA have no two-signal majority.");
-  else if(coreSigns.some(value=>value!==directionSign))evidence.push(`Two of three short-term signals favor ${directionSign>0?"RISE":"FALL"}; one is mixed, so entry confirmation is still required.`);
+  else if(coreSigns.some(value=>value!==directionSign))evidence.push(input.contractHorizon
+    ? `Contract-horizon candle trend signals favor ${directionSign>0?"RISE":"FALL"}; one is mixed, so entry confirmation is still required.`
+    : `Two of three short-term signals favor ${directionSign>0?"RISE":"FALL"}; one is mixed, so entry confirmation is still required.`);
+  if (input.contractHorizon) evidence.push("Forecast direction uses completed candles at the selected contract horizon; live ticks are reserved for current entry timing.");
   if(historicalHourBps!==null&&Math.sign(historicalHourBps)!==directionSign)evidence.push("One-hour movement opposes the short-term bias; treated as context for this contract horizon.");
   if(historicalDayBps!==null&&Math.sign(historicalDayBps)!==directionSign)evidence.push("One-day movement opposes the short-term bias; treated as context for this contract horizon.");
   if(rsi14!==null&&((directionSign>0&&rsi14>=75)||(directionSign<0&&rsi14<=25)))evidence.push(`RSI ${rsi14.toFixed(1)} is extended; wait for the bounded continuation entry rather than chasing price.`);
@@ -116,15 +122,17 @@ export function analyzeMarketData(input: { ticks: TickObservation[]; candles: Ca
   }
   if(reasons.length)rejectionReasons.push(...reasons);
   const confirmed=reasons.length===0, direction:Direction=confirmed?(directionSign>0?"RISE":"FALL"):"WAIT";
-  const risk:Analysis["risk"]=ticks.length<40||candles.length<30?"unassessed":(volatilityRatio!==null&&volatilityRatio>=2||Math.abs(anomalyZ??0)>=2.5|| (atrPct??0)>.6)?"high":reasons.length?"moderate":"low";
+  const risk:Analysis["risk"]=ticks.length<40||candles.length<30?"unassessed":(volatilityRatio!==null&&volatilityRatio>=2||Math.abs(anomalyZ??0)>=2.5|| (atrPct??0)>atrVolatilityLimitPct)?"high":reasons.length?"moderate":"low";
   // This is an uncalibrated technical score, and only directional when all
   // entry rules pass. Generic observations must never make WAIT look strong.
   const score=confirmed?Math.min(90, evidence.length*12+(aligned?18:0)+(structure!=="range / mixed"&&structure!=="insufficient history"?12:0)):0;
   const explanation = confirmed
-    ? `A rule-based ${direction.toLowerCase()} setup meets the current tick, candle trend, and structure checks. This is an uncalibrated observation, not a probability.`
+    ? input.contractHorizon
+      ? `A rule-based ${direction.toLowerCase()} forecast aligns across completed candles for the selected contract horizon and passes current entry checks. This is an uncalibrated observation, not a probability.`
+      : `A rule-based ${direction.toLowerCase()} setup meets the current tick, candle trend, and structure checks. This is an uncalibrated observation, not a probability.`
     : `WAIT because ${reasons.join(" ")}${aligned ? ` The short-term bias is ${directionSign > 0 ? "RISE" : "FALL"}, but a confirming candle and bounded entry are still required.` : ""}`;
   return {
-    direction, risk, evidenceScore: score, trendBps, momentumBps, volatilityBps, volatilityRatio, anomalyZ,
+    direction, directionBasis: input.contractHorizon ? "CONTRACT_HORIZON" : "SHORT_TERM", risk, evidenceScore: score, trendBps, momentumBps, volatilityBps, volatilityRatio, anomalyZ,
     support: quotes.length >= 40 ? Math.min(...quotes.slice(-40)) : null,
     resistance: quotes.length >= 40 ? Math.max(...quotes.slice(-40)) : null,
     evidence, rejectionReasons,

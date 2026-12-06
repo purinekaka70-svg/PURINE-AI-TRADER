@@ -15,6 +15,7 @@ import { ChartDrawingPrimitive } from "../src/components/dashboard/chart-drawing
 import { evaluateSetupOutcome, scanMarketStructure } from "../src/lib/analysis/market-scanner.ts";
 import { estimateEmpiricalDirectionalRates, evaluateFixedPayoutExpectedValue } from "../src/lib/analysis/rise-fall-calibration.ts";
 import { analyzeMarketStructure } from "../src/lib/analysis/market-structure.ts";
+import { derivContractTypeForDirection } from "../src/lib/analysis/deriv-contracts.ts";
 
 function fixture() {
   const candles: CandleObservation[] = [];
@@ -27,6 +28,30 @@ function fixture() {
   const ticks: TickObservation[] = Array.from({ length: 50 }, (_, i) => ({ quote: 110 + i * 0.001, epoch: 1_700_000_000 + i }));
   return { candles, ticks };
 }
+
+test("Deriv Rise/Fall contracts map direction to the API payout rules", () => {
+  assert.equal(derivContractTypeForDirection("RISE"), "PUT");
+  assert.equal(derivContractTypeForDirection("FALL"), "CALL");
+  const quoteRoute = readFileSync(join(process.cwd(), "src/app/api/deriv/demo/trades/route.ts"), "utf8");
+  const purchaseRoute = readFileSync(join(process.cwd(), "src/app/api/deriv/demo/trades/[id]/purchase/route.ts"), "utf8");
+  const mappingMigration = readFileSync(join(process.cwd(), "supabase/migrations/20261206100000_correct_rise_fall_contract_mapping.sql"), "utf8");
+  assert.match(quoteRoute, /derivContractTypeForDirection\(signalDirection\)/);
+  assert.match(purchaseRoute, /trade\.contract_type !== derivContractTypeForDirection\(trade\.direction\)/);
+  assert.match(mappingMigration, /when 'RISE' then 'PUT' when 'FALL' then 'CALL'/);
+  assert.match(mappingMigration, /p_contract_type is distinct from public\.deriv_rise_fall_contract_type\(v_signal\.direction\)/);
+  for (const direction of ["RISE", "FALL"] as const) {
+    const { ticks, candles } = fixture();
+    const analysis = { ...analyzeMarketData({ ticks, candles }), direction, risk: "low" as const, rejectionReasons: [], explanation: direction };
+    const decision = createCentralDecision({
+      analysis, market: "R_100", timeframeSeconds: 60, evaluatedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      apiVerification: "VERIFIED", visualVerification: "NOT_SHARED",
+      contract: { stake: 1, currency: "USD", durationValue: 5, durationUnit: "m", accountMode: "DEMO" },
+      performance: { availability: "UNKNOWN", resolvedDirectionalSignals: 0, correctDirectionalSignals: 0, directionalHitRate: null, confidenceCalibrationAvailable: false },
+      risk: { level: "low", tradingEnabled: true, emergencyStop: false, maxStake: 2, dailyLossLimit: 20, maxOpenContracts: 1, sessionLimits: "ENFORCED_BY_DERIV_DEMO_RISK_ENGINE" },
+    });
+    assert.equal(decision.contractParameters?.contractType, derivContractTypeForDirection(direction));
+  }
+});
 
 test("insufficient candles always produce WAIT", () => {
   const { ticks, candles } = fixture();
@@ -84,6 +109,9 @@ test("quote and purchase APIs use one direction gate and the UI has WAIT purchas
   assert.match(quote, /Fresh authoritative Deriv analysis is unavailable/);
   assert.match(purchase, /manualConfirmation\?: unknown[\s\S]{0,40}!== true/);
   assert.match(purchase, /authorizeTradeDirection\(/);
+  assert.match(purchase, /proposal_expires_at\)\.getTime\(\) <= Date\.now\(\)/);
+  assert.match(purchase, /fresh: Date\.now\(\) < new Date\(authoritative\.decision\.expiresAt\)\.getTime\(\)/);
+  assert.doesNotMatch(purchase, /signalAgeMs > 45000|signal\.outcome \|\| signalAgeMs/);
   assert.match(purchase, /marketMoved: true/);
   assert.ok(purchase.indexOf("authorizeTradeDirection(") < purchase.indexOf("begin_deriv_demo_purchase_guarded"));
   assert.doesNotMatch(terminal, /\bcurrentAnalysis\.direction/);
@@ -302,7 +330,7 @@ test("a WAIT caused only by missing candle structure can promote after the bound
   assert.equal(promoteConfirmedBiasEntry(highRiskDecision, "RISE", setup).direction, "WAIT");
 });
 
-test("5m contracts ignore a 15m-only directional veto while retaining the 5m confirmation", () => {
+test("5m forecasts use completed 5m candles and ignore faster or slower candle flips", () => {
   const makeCandles = (period: number, direction: 1 | -1, base: number): CandleObservation[] => Array.from({ length: 80 }, (_, index) => {
     const open = base + direction * index * 0.1;
     const close = open + direction * 0.1;
@@ -310,12 +338,14 @@ test("5m contracts ignore a 15m-only directional veto while retaining the 5m con
   });
   const candlesByTimeframe = { 60: makeCandles(60, 1, 100), 300: makeCandles(300, 1, 100), 900: makeCandles(900, -1, 200), 3600: makeCandles(3600, -1, 300) };
   const asOf = candlesByTimeframe[60].at(-1)!.epoch + 60;
-  const ticks: TickObservation[] = Array.from({ length: 120 }, (_, index) => ({ quote: 108 + index * 0.001, epoch: asOf - 119 + index }));
+  const ticks: TickObservation[] = Array.from({ length: 120 }, (_, index) => ({ quote: 108 - index * 0.001, epoch: asOf - 119 + index }));
   const result = analyzeAcrossTimeframes({ ticks, candlesByTimeframe, primaryTimeframe: 60, contractDurationMinutes: 5, asOfEpoch: asOf });
   assert.equal(result.analysis.direction, "RISE", result.analysis.explanation);
-  assert.deepEqual(result.timeframeConfirmation.alignedTimeframes, [300]);
+  assert.equal(result.forecastTimeframeSeconds, 300);
+  assert.ok(result.analysis.evidence.some(reason => reason.includes("completed candles at the selected contract horizon")));
+  assert.deepEqual(result.timeframeConfirmation.alignedTimeframes, []);
   assert.deepEqual(result.timeframeConfirmation.conflictTimeframes, []);
-  assert.equal(result.timeframeConfirmation.status, "ALIGNED");
+  assert.equal(result.timeframeConfirmation.status, "NEUTRAL");
 });
 
 test("paper migration keeps broker execution out and defines database risk guards", () => {

@@ -72,7 +72,8 @@ export async function POST(request: Request) {
   const historyLookups = await Promise.all([3600, 86400].map(age => admin.from("market_snapshots").select("price,observed_at").eq("user_id", subject).eq("market_symbol", parsed.data.symbol).eq("source", "deriv_server_verified").lte("observed_at", new Date((latest.epoch - age) * 1000).toISOString()).order("observed_at", { ascending: false }).order("observation_seq", { ascending: false }).limit(1).maybeSingle()));
   const historicalTicks = historyLookups.flatMap(result => result.data ? [{ quote: Number(result.data.price), epoch: Math.floor(new Date(result.data.observed_at).getTime() / 1000) }] : []);
   historicalTicks.push(latest);
-  const { analysis, timeframeAnalyses, timeframeConfirmation } = analyzeAcrossTimeframes({ ticks: marketData.ticks, candlesByTimeframe: completedCandlesByTimeframe, primaryTimeframe: parsed.data.timeframe, contractDurationMinutes: parsed.data.durationMinutes, historicalTicks, asOfEpoch: latest.epoch });
+  const acrossTimeframes = analyzeAcrossTimeframes({ ticks: marketData.ticks, candlesByTimeframe: completedCandlesByTimeframe, primaryTimeframe: parsed.data.timeframe, contractDurationMinutes: parsed.data.durationMinutes, historicalTicks, asOfEpoch: latest.epoch });
+  const { analysis, timeframeAnalyses, timeframeConfirmation } = acrossTimeframes;
   const strategyVersion = "central-engine-v3-entry-confirmation";
   const durations = [1, 2, 5, 10, 15] as const;
   const [signalPerformanceResult, learningResult, riskResult, annotationResult, ...calibrationResults] = await Promise.all([
@@ -129,12 +130,12 @@ export async function POST(request: Request) {
   const shortTermBias = inferShortTermBias(analysis);
   const scanDirection = provisionalDecision.direction === "WAIT" ? shortTermBias : provisionalDecision.direction;
   const timeframeAllowsEntry = timeframeConfirmation.status === "ALIGNED" || timeframeConfirmation.status === "NEUTRAL";
-  const marketScan = scanMarketStructure({ market: parsed.data.symbol, timeframeSeconds: parsed.data.timeframe, durationMinutes: parsed.data.durationMinutes, ticks: marketData.ticks, candles, analysis, centralDirection: scanDirection, timeframeAligned: timeframeConfirmation.status === "ALIGNED", timeframeAllowsEntry, analyzedTimeframes: timeframes.filter(period => (completedCandlesByTimeframe[period]?.length ?? 0) > 0), now: latest.epoch });
+  const marketScan = scanMarketStructure({ market: parsed.data.symbol, timeframeSeconds: parsed.data.timeframe, forecastTimeframeSeconds: acrossTimeframes.forecastTimeframeSeconds, durationMinutes: parsed.data.durationMinutes, ticks: marketData.ticks, candles, analysis, centralDirection: scanDirection, timeframeAligned: timeframeConfirmation.status === "ALIGNED", timeframeAllowsEntry, analyzedTimeframes: timeframes.filter(period => (completedCandlesByTimeframe[period]?.length ?? 0) > 0), now: latest.epoch });
   const durationOutlook = [1, 2, 5, 10, 15].map(durationMinutes => {
     const evaluated = analyzeAcrossTimeframes({ ticks: marketData.ticks, candlesByTimeframe: completedCandlesByTimeframe, primaryTimeframe: parsed.data.timeframe, contractDurationMinutes: durationMinutes, historicalTicks, asOfEpoch: latest.epoch });
     const bias = inferShortTermBias(evaluated.analysis);
     const allowsEntry = evaluated.timeframeConfirmation.status === "ALIGNED" || evaluated.timeframeConfirmation.status === "NEUTRAL";
-    const scan = scanMarketStructure({ market: parsed.data.symbol, timeframeSeconds: parsed.data.timeframe, durationMinutes, ticks: marketData.ticks, candles, analysis: evaluated.analysis, centralDirection: bias, timeframeAligned: evaluated.timeframeConfirmation.status === "ALIGNED", timeframeAllowsEntry: allowsEntry, analyzedTimeframes: timeframes.filter(period => (completedCandlesByTimeframe[period]?.length ?? 0) > 0), now: latest.epoch });
+    const scan = scanMarketStructure({ market: parsed.data.symbol, timeframeSeconds: parsed.data.timeframe, forecastTimeframeSeconds: evaluated.forecastTimeframeSeconds, durationMinutes, ticks: marketData.ticks, candles, analysis: evaluated.analysis, centralDirection: bias, timeframeAligned: evaluated.timeframeConfirmation.status === "ALIGNED", timeframeAllowsEntry: allowsEntry, analyzedTimeframes: timeframes.filter(period => (completedCandlesByTimeframe[period]?.length ?? 0) > 0), now: latest.epoch });
     const setup = bias === "RISE" || bias === "FALL" ? scan?.setups[bias] ?? null : null;
     const rate = bias === "RISE" || bias === "FALL" ? ratesByDuration[durationMinutes][bias] : null;
     const entryConfirmed = setup?.status === "CONFIRMED" && allowsEntry && !["high", "unassessed"].includes(evaluated.analysis.risk);

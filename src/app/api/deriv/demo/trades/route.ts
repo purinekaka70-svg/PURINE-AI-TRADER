@@ -82,7 +82,14 @@ export async function POST(request: Request) {
   try { authoritative = await fetchAuthoritativeDerivDecision(signal.market_symbol, Number(signal.timeframe_seconds ?? 60), Number(signal.duration_minutes ?? parsed.data.durationMinutes)); }
   catch { return NextResponse.json({ error: "Fresh authoritative Deriv analysis is unavailable. No quote was requested." }, { status: 502 }); }
   const currentSetup = authoritative.decision.direction === "RISE" || authoritative.decision.direction === "FALL" ? authoritative.marketScan?.setups[authoritative.decision.direction] : null;
-  if (!authorizeTradeDirection({ decision: authoritative.decision.direction, requested: signal.direction, entryStatus: currentSetup?.status, fresh: signalAgeMs >= -5000 && signalAgeMs <= 45000 && Date.now() < new Date(authoritative.decision.expiresAt).getTime(), dataVerified: authoritative.decision.apiVerification === "VERIFIED", risk: authoritative.analysis.risk })) return NextResponse.json({ error: "Current verified analysis no longer confirms this direction and entry. Rescan before requesting a quote." }, { status: 422 });
+  if (!authorizeTradeDirection({ decision: authoritative.decision.direction, requested: signal.direction, entryStatus: currentSetup?.status, fresh: signalAgeMs >= -5000 && signalAgeMs <= 45000 && Date.now() < new Date(authoritative.decision.expiresAt).getTime(), dataVerified: authoritative.decision.apiVerification === "VERIFIED", risk: authoritative.analysis.risk })) return NextResponse.json({
+    error: `The latest verified ${parsed.data.durationMinutes}-minute scan changed before the quote. Current direction: ${authoritative.decision.direction}; entry: ${currentSetup?.status ?? "not confirmed"}. The current forecast will be refreshed; no quote was requested.`,
+    marketMoved: true,
+    currentDirection: authoritative.decision.direction,
+    currentEntryStatus: currentSetup?.status ?? null,
+    currentPrice: authoritative.currentPrice,
+    evaluatedAt: authoritative.decision.evaluatedAt,
+  }, { status: 409, headers: { "Cache-Control": "private, no-store" } });
 
   const accountsResponse = await fetch("https://api.derivws.com/trading/v1/options/accounts", { headers: { authorization: `Bearer ${auth.token}`, accept: "application/json" }, cache: "no-store", signal: AbortSignal.timeout(12000) });
   if (!accountsResponse.ok) return NextResponse.json({ error: "Deriv account verification failed. No order was sent." }, { status: 502 });

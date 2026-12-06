@@ -44,7 +44,14 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   try { authoritative = await fetchAuthoritativeDerivDecision(trade.market_symbol, Number(signal.timeframe_seconds ?? 60), Number(signal.duration_minutes ?? 1)); }
   catch { return NextResponse.json({ error: "Fresh authoritative Deriv analysis is unavailable. No purchase was sent." }, { status: 502 }); }
   const currentSetup = authoritative.decision.direction === "RISE" || authoritative.decision.direction === "FALL" ? authoritative.marketScan?.setups[authoritative.decision.direction] : null;
-  if (!authorizeTradeDirection({ decision: authoritative.decision.direction, requested: trade.direction, entryStatus: currentSetup?.status, fresh: signalAgeMs >= -5000 && signalAgeMs <= 45000 && Date.now() < new Date(authoritative.decision.expiresAt).getTime(), dataVerified: authoritative.decision.apiVerification === "VERIFIED" && signal.direction === trade.direction, risk: authoritative.analysis.risk })) return NextResponse.json({ error: "Latest verified analysis no longer confirms this trade. No purchase was sent." }, { status: 422 });
+  if (!authorizeTradeDirection({ decision: authoritative.decision.direction, requested: trade.direction, entryStatus: currentSetup?.status, fresh: signalAgeMs >= -5000 && signalAgeMs <= 45000 && Date.now() < new Date(authoritative.decision.expiresAt).getTime(), dataVerified: authoritative.decision.apiVerification === "VERIFIED" && signal.direction === trade.direction, risk: authoritative.analysis.risk })) return NextResponse.json({
+    error: `The latest verified ${Number(signal.duration_minutes)}-minute scan changed before purchase. Current direction: ${authoritative.decision.direction}; entry: ${currentSetup?.status ?? "not confirmed"}. No purchase was sent.`,
+    marketMoved: true,
+    currentDirection: authoritative.decision.direction,
+    currentEntryStatus: currentSetup?.status ?? null,
+    currentPrice: authoritative.currentPrice,
+    evaluatedAt: authoritative.decision.evaluatedAt,
+  }, { status: 409, headers: { "Cache-Control": "private, no-store" } });
   const cookieStore = await cookies();
   const encoded = cookieStore.get(DERIV_TOKEN_COOKIE)?.value;
   const auth = encoded ? openDerivToken(encoded) : null;

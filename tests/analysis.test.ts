@@ -76,9 +76,11 @@ test("quote and purchase APIs use one direction gate and the UI has WAIT purchas
   assert.match(terminal, /WAIT — NO TRADE/);
   assert.match(terminal, /dashboardDecision = latestDashboardSignal\?\.direction \?\? "WAIT"/);
   assert.match(quote, /authorizeTradeDirection\(/);
+  assert.match(quote, /marketMoved: true/);
   assert.match(quote, /Fresh authoritative Deriv analysis is unavailable/);
   assert.match(purchase, /manualConfirmation\?: unknown[\s\S]{0,40}!== true/);
   assert.match(purchase, /authorizeTradeDirection\(/);
+  assert.match(purchase, /marketMoved: true/);
   assert.ok(purchase.indexOf("authorizeTradeDirection(") < purchase.indexOf("begin_deriv_demo_purchase_guarded"));
   assert.doesNotMatch(terminal, /\bcurrentAnalysis\.direction/);
 });
@@ -262,6 +264,9 @@ test("Trade scan uses verified Deriv analysis and only enables a fresh matching 
   assert.match(terminal, /scanResult\.durationMinutes === contractDurationMinutes/);
   assert.match(terminal, /executeDemo\(freshScan\.signalId, freshScan\.direction/);
   assert.match(terminal, /useState\(5\)/);
+  assert.match(terminal, /\[5, 10, 15\]\.map\(value/);
+  assert.match(terminal, /if \(result\.marketMoved\) await scanMarket\(\)/);
+  assert.match(execution, /currentDirection: authoritative\.decision\.direction/);
   assert.match(evaluate, /outcome_horizon_seconds: parsed\.data\.durationMinutes \* 60/);
   assert.match(snapshot, /laterTicks\.find\(tick => tick\.observed_at >= targetTime\)/);
   assert.match(migration, /outcome_horizon_seconds integer/);

@@ -40,7 +40,7 @@ export async function fetchDerivMultiTimeframeData(symbol: string, timeframes: n
   try {
     const [historyResponse, ...candleResponses] = await Promise.all([
       requestDerivMessage(socket, { ticks_history: symbol, count: tickCount, end: "latest", style: "ticks" }, "history"),
-      ...unique.map(granularity => requestDerivMessage(socket, { ticks_history: symbol, count: candleCount, end: "latest", granularity, style: "candles" }, `candles_${granularity}`)),
+      ...unique.map(granularity => requestDerivMessage(socket, { ticks_history: symbol, count: candleCount, end: "latest", granularity, style: "candles" }, "candles")),
     ]);
     const history = object(historyResponse.history);
     const prices = Array.isArray(history?.prices) ? history.prices : [];

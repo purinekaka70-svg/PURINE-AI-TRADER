@@ -87,6 +87,15 @@ test("failed Deriv market-data fetches preserve a safe diagnostic for production
   assert.match(route, /slice\(0, 180\)/);
 });
 
+test("multi-timeframe candle requests validate Deriv's protocol response type", () => {
+  const marketData = readFileSync(join(process.cwd(), "src/lib/deriv/public-market.ts"), "utf8");
+  const socket = readFileSync(join(process.cwd(), "src/lib/deriv/demo-ws.ts"), "utf8");
+  assert.match(marketData, /unique\.map\(granularity => requestDerivMessage\(socket,[\s\S]*?granularity, style: "candles" \}, "candles"\)\)/);
+  assert.match(socket, /message\.msg_type !== expectedType/);
+  assert.match(socket, /message\.req_id !== reqId/);
+  assert.doesNotMatch(marketData, /`candles_\$\{granularity\}`/);
+});
+
 test("analysis reports real candle indicators and never labels the score a probability", () => {
   const { ticks, candles } = fixture();
   const result = analyzeMarketData({ ticks, candles });

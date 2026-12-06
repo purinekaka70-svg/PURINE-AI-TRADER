@@ -32,12 +32,12 @@ function ScannerReport({ scan, direction, phase, monitoring, alert, stake, curre
   const confirmed = scan.setups.RISE.status === "CONFIRMED" ? scan.setups.RISE : scan.setups.FALL.status === "CONFIRMED" ? scan.setups.FALL : null;
   return <section className="market-scanner-card" aria-live="polite">
     <div className="market-scanner-head"><div><b>AI MARKET REPORT</b><small>{scan.market} ? {scan.timeframeSeconds / 60}m chart ? {scan.durationMinutes}m contract ? {new Date(scan.scannedAt * 1000).toLocaleTimeString()}</small></div><span className={`scanner-trend ${scan.trend.toLowerCase()}`}>{scan.trend} BIAS</span></div>
-    <div className={`scanner-forecast ${direction.toLowerCase()}`}><strong>{direction}</strong><span>{direction === "WAIT" ? "No confirmed direction" : `Forecast ? ${scan.durationMinutes}-minute contract`}</span><small>{scan.momentum} momentum</small></div>
+    <div className={`scanner-forecast ${(direction === "WAIT" ? scan.trend === "BULLISH" ? "RISE" : scan.trend === "BEARISH" ? "FALL" : "WAIT" : direction).toLowerCase()}`}><strong>{direction === "WAIT" ? scan.trend === "BULLISH" ? "RISE BIAS" : scan.trend === "BEARISH" ? "FALL BIAS" : "WAIT" : direction}</strong><span>{direction === "WAIT" ? "Trend forecast · entry confirmation pending" : `Forecast · ${scan.durationMinutes}-minute contract`}</span><small>{scan.momentum} momentum</small></div>
     <div className="scanner-levels"><span>Price<b>{format(scan.currentPrice)}</b></span><span>Support<b>{format(scan.support[0]?.price ?? null)}</b></span><span>Resistance<b>{format(scan.resistance[0]?.price ?? null)}</b></span></div>
     <div className="scanner-setups">{([scan.setups.RISE, scan.setups.FALL]).map(setup => <article key={setup.direction} className={`scanner-setup ${setup.direction.toLowerCase()}`}><b>{setup.direction} ? {setup.status.replaceAll("_", " ")}</b><span>Entry zone {format(setup.entryLow)}?{format(setup.entryHigh)}</span><span className="scanner-trigger">{setup.trigger}</span><span>Confirm {format(setup.confirmationPrice)} ? stop {format(setup.invalidationPrice)}</span><span>Target {format(setup.targetPrice)} ? expires {new Date(setup.expiresAt * 1000).toLocaleTimeString()}</span><details className="scanner-reason"><summary>Why this status?</summary><small>{setup.reason}</small></details></article>)}</div>
     <details className="scanner-more"><summary>Analysis details</summary><p>{scan.structure}. {scan.breakout} {scan.approachingLevel ? `Near ${scan.approachingLevel.kind} at ${format(scan.approachingLevel.price)}.` : "No nearby swing level."} {scan.reversal}</p><ul className="scanner-findings">{scan.findings.map((finding, index) => <li key={`${index}-${finding}`}>{finding}</li>)}</ul><small>{scan.candleCount} candles ? {scan.tickCount} ticks ? windows {scan.analyzedTimeframes.map(period => `${period / 60}m`).join(", ")}</small></details>
-    <p className="scanner-monitor-status">{phase.startsWith("Scan stopped") ? phase : monitoring ? phase.startsWith("Retrieving") ? phase : "Monitoring live prices every 15 seconds ? keep this tab open" : phase || "Based on verified Deriv data; no entry is guaranteed."}</p>
-    <button type="button" className="scanner-monitor-button" onClick={onMonitor}>{monitoring ? "STOP ENTRY MONITORING" : "MONITOR FOR ENTRY"}</button>
+    <p className="scanner-monitor-status">{phase.startsWith("Scan stopped") ? phase : phase.startsWith("Retrieving") ? phase : `Auto scan every 15 seconds · entry alerts ${monitoring ? "on" : "off"} · ${phase || "based on verified Deriv data"}`}</p>
+    <button type="button" className="scanner-monitor-button" onClick={onMonitor}>{monitoring ? "DISABLE ENTRY ALERTS" : "ENABLE ENTRY ALERTS"}</button>
     {alert && confirmed && <div className="scanner-entry-alert" role="alert"><strong>AI ENTRY OPPORTUNITY DETECTED</strong><span>Direction: {confirmed.direction} ? Market: {scan.market}</span><span>Current: {format(scan.currentPrice)} ? Entry: {format(confirmed.entryLow)}?{format(confirmed.entryHigh)}</span><span>Duration: {duration} minutes ? Stake: {currency} {Number(stake).toFixed(2)}</span><p>{confirmed.reason} Request a fresh Deriv quote; purchase still needs your confirmation.</p><div><button type="button" onClick={onReview}>REVIEW ENTRY</button><button type="button" onClick={onIgnore}>IGNORE</button></div></div>}
   </section>;
 }
@@ -93,6 +93,7 @@ export function DashboardTerminal({ userLabel, signOutAction, derivError, derivC
   const [demoError, setDemoError] = useState("");
   const [demoBusy, setDemoBusy] = useState(false);
   const [scanBusy, setScanBusy] = useState(false);
+  const scanInFlightRef = useRef(false);
   const [scanError, setScanError] = useState("");
   const [scanResult, setScanResult] = useState<MarketScan | null>(null);
   const [scanPhase, setScanPhase] = useState("");
@@ -307,12 +308,12 @@ export function DashboardTerminal({ userLabel, signOutAction, derivError, derivC
   }, [loadSignalHistory]);
 
   const scanMarket = async () => {
-    if (!symbol || !picked || scanBusy) return;
+    if (!symbol || !picked || scanInFlightRef.current) return;
+    scanInFlightRef.current = true;
     setScanBusy(true);
     setScanPhase("Retrieving verified Deriv ticks and historical candles across timeframes");
     setSystemStatus({ state: "ANALYZING", updatedAt: new Date().toISOString(), market: symbol, detail: "Retrieving verified Deriv history and live ticks across supported timeframes." });
     setScanError("");
-    setScanResult(null);
     setDemoProposal(null);
     try {
       const response = await fetch("/api/analysis/evaluate", {
@@ -359,13 +360,14 @@ export function DashboardTerminal({ userLabel, signOutAction, derivError, derivC
       setScanError(detail);
       setScanPhase("Scan stopped - no analysis was saved");
     } finally {
+      scanInFlightRef.current = false;
       setScanBusy(false);
     }
   };
   scanMarketRef.current = scanMarket;
 
   useEffect(() => {
-    if (!monitoringEntry || pageMode !== "trade") return;
+    if (pageMode !== "trade" || status !== "connected" || !symbol || !markets.length) return;
     let active = true;
     let inFlight = false;
     const run = async () => {
@@ -376,7 +378,7 @@ export function DashboardTerminal({ userLabel, signOutAction, derivError, derivC
     void run();
     const timer = setInterval(() => void run(), 15_000);
     return () => { active = false; clearInterval(timer); };
-  }, [monitoringEntry, pageMode, status, symbol, timeframe]);
+  }, [pageMode, status, symbol, timeframe, contractDurationMinutes, markets]);
   useEffect(() => {
     if (monitoringEntry && status !== "connected") setScanPhase("Scan stopped · Deriv live feed disconnected; waiting for a verified reconnect");
   }, [monitoringEntry, status]);

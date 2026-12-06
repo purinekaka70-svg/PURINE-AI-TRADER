@@ -266,6 +266,8 @@ test("Trade scan uses verified Deriv analysis and only enables a fresh matching 
   assert.match(terminal, /executeDemo\(freshScan\.signalId, freshScan\.direction/);
   assert.match(terminal, /useState\(5\)/);
   assert.match(terminal, /\[5, 10, 15\]\.map\(value/);
+  assert.match(terminal, /Auto scan every 15 seconds/);
+  assert.match(terminal, /ENABLE ENTRY ALERTS/);
   assert.match(terminal, /if \(result\.marketMoved\) await scanMarket\(\)/);
   assert.match(execution, /currentDirection: authoritative\.decision\.direction/);
   assert.match(evaluate, /outcome_horizon_seconds: parsed\.data\.durationMinutes \* 60/);
@@ -608,7 +610,9 @@ test("Trade monitoring repeats verified central scans and retains manual purchas
   const evaluation = readFileSync(join(process.cwd(), "src/app/api/analysis/evaluate/route.ts"), "utf8");
   const migration = readFileSync(join(process.cwd(), "supabase/migrations/20261206180000_market_scanner.sql"), "utf8");
   assert.match(terminal, /setInterval\(\(\) => void run\(\), 15_000\)/);
-  assert.match(terminal, /MONITOR FOR ENTRY/);
+  assert.match(terminal, /pageMode !== "trade" \|\| status !== "connected"/);
+  assert.match(terminal, /scanInFlightRef\.current/);
+  assert.match(terminal, /ENABLE ENTRY ALERTS/);
   assert.match(terminal, /REVIEW ENTRY/);
   assert.match(terminal, /confirmDemoPurchase\(\)/);
   assert.match(evaluation, /fetchDerivMultiTimeframeData/);

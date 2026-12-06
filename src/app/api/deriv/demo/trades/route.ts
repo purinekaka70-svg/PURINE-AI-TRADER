@@ -10,6 +10,7 @@ import { authorizeTradeDirection } from "@/lib/analysis/trade-authorization";
 import { closeDerivSocket, openDerivDemoSocket, openDerivPublicSocket, requestDerivMessage } from "@/lib/deriv/demo-ws";
 import { centralSystemStatus } from "@/lib/analysis/system-status";
 import { readSafeJson } from "@/lib/http/safe-json";
+import { estimateEmpiricalDirectionalRates, evaluateFixedPayoutExpectedValue } from "@/lib/analysis/rise-fall-calibration";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -36,6 +37,11 @@ export async function GET() {
   ]);
   if (error) return NextResponse.json({ error: "Demo contract history is unavailable. Apply the demo contracts migration." }, { status: 503 });
   if (performanceError) return NextResponse.json({ error: "Demo performance totals are unavailable. Apply the latest Supabase migration." }, { status: 503 });
+  const signalIds = [...new Set((data ?? []).map(trade => trade.signal_id).filter((id): id is string => typeof id === "string"))];
+  const signalTimeframes = signalIds.length ? await supabase.from("ai_signals").select("id,timeframe_seconds").eq("user_id", userId).in("id", signalIds) : { data: [], error: null };
+  if (signalTimeframes.error) return NextResponse.json({ error: "Contract entry timeframes could not be verified for reversal monitoring." }, { status: 503 });
+  const timeframeBySignal = new Map((signalTimeframes.data ?? []).map(signal => [signal.id, Number(signal.timeframe_seconds)]));
+  const enrichedTrades = (data ?? []).map(trade => ({ ...trade, signal_timeframe_seconds: timeframeBySignal.get(trade.signal_id) ?? null }));
   const openTrade = data?.find(trade => trade.status === "open");
   const proposal = data?.find(trade => trade.status === "proposal_ready" && trade.proposal_expires_at && new Date(trade.proposal_expires_at).getTime() > Date.now());
   const uncertain = data?.find(trade => trade.status === "purchase_unknown");
@@ -54,7 +60,7 @@ export async function GET() {
         : state === "AWAITING_CONFIRMATION" ? "A verified Deriv proposal is waiting for explicit purchase confirmation."
           : state === "RECORDING_SETTLEMENT" ? "The latest verified Deriv settlement is being recorded."
             : "No approved opportunity or open contract is active.";
-  return NextResponse.json({ trades: data ?? [], performance: performance ?? [], systemStatus: centralSystemStatus(state, { market: openTrade?.market_symbol ?? proposal?.market_symbol ?? latest?.market_symbol, detail }) }, { headers: { "Cache-Control": "private, no-store" } });
+  return NextResponse.json({ trades: enrichedTrades, performance: performance ?? [], systemStatus: centralSystemStatus(state, { market: openTrade?.market_symbol ?? proposal?.market_symbol ?? latest?.market_symbol, detail }) }, { headers: { "Cache-Control": "private, no-store" } });
 }
 
 export async function POST(request: Request) {
@@ -72,12 +78,22 @@ export async function POST(request: Request) {
   const auth = encodedToken ? openDerivToken(encodedToken) : null;
   if (!auth || auth.subject !== userId) return NextResponse.json({ error: "Reconnect your Deriv account before placing a Demo order." }, { status: 401 });
 
-  const { data: signal, error: signalError } = await supabase.from("ai_signals").select("id,market_symbol,direction,evaluated_at,evaluated_epoch,entry_price,entry_observation_seq,risk_level,outcome,outcome_target_ticks,duration_minutes,timeframe_seconds,data_verified").eq("id", parsed.data.signalId).eq("user_id", userId).maybeSingle();
+  const { data: signal, error: signalError } = await supabase.from("ai_signals").select("id,market_symbol,direction,evaluated_at,evaluated_epoch,entry_price,entry_observation_seq,risk_level,outcome,outcome_target_ticks,duration_minutes,timeframe_seconds,strategy_version,data_verified").eq("id", parsed.data.signalId).eq("user_id", userId).maybeSingle();
   if (signalError || !signal) return NextResponse.json({ error: "Signal not found." }, { status: 404 });
   if (Number(signal.duration_minutes) !== parsed.data.durationMinutes) return NextResponse.json({ error: "The selected contract duration does not match the freshly scanned forecast horizon. Scan again after choosing its duration." }, { status: 409 });
   const signalAgeMs = Date.now() - new Date(signal.evaluated_at).getTime();
   if (!signal.data_verified || signal.outcome || !["RISE", "FALL"].includes(signal.direction) || ["high", "unassessed"].includes(signal.risk_level) || signalAgeMs < -5000 || signalAgeMs > 45000) return NextResponse.json({ error: "Only a fresh, server-verified, unresolved, non-high-risk RISE/FALL signal can be executed." }, { status: 422 });
   if (signal.direction !== parsed.data.direction) return NextResponse.json({ error: "Requested direction does not match the authoritative signal." }, { status: 422 });
+  const admin = createAdminClient();
+  const { data: calibrationRows, error: calibrationError } = await admin.from("ai_signals")
+    .select("direction,outcome,evaluated_epoch").eq("user_id", userId).eq("market_symbol", signal.market_symbol)
+    .eq("timeframe_seconds", Number(signal.timeframe_seconds)).eq("duration_minutes", Number(signal.duration_minutes))
+    .eq("strategy_version", signal.strategy_version).eq("data_verified", true).in("outcome", ["win", "loss"])
+    .lt("evaluated_epoch", Number(signal.evaluated_epoch)).order("evaluated_epoch", { ascending: false }).limit(1000);
+  if (calibrationError) return NextResponse.json({ error: "Historical outcome calibration is unavailable. No quote was requested." }, { status: 503 });
+  const empiricalRates = estimateEmpiricalDirectionalRates((calibrationRows ?? []).map(row => ({ direction: row.direction as "RISE" | "FALL" | "WAIT", outcome: row.outcome as "win" | "loss" | "neutral" | null, evaluatedEpoch: Number(row.evaluated_epoch) })), Number(signal.duration_minutes), Number(signal.evaluated_epoch));
+  const signalDirection = signal.direction as "RISE" | "FALL";
+  const historicalRate = empiricalRates[signalDirection];
   let authoritative;
   try { authoritative = await fetchAuthoritativeDerivDecision(signal.market_symbol, Number(signal.timeframe_seconds ?? 60), Number(signal.duration_minutes ?? parsed.data.durationMinutes)); }
   catch { return NextResponse.json({ error: "Fresh authoritative Deriv analysis is unavailable. No quote was requested." }, { status: 502 }); }
@@ -152,13 +168,21 @@ export async function POST(request: Request) {
     if (!/^[\w-]{8,128}$/.test(proposalId) || !Number.isFinite(askPrice) || askPrice <= 0 || askPrice > requestedStake + 0.01 || !Number.isFinite(payout) || payout <= askPrice) return NextResponse.json({ error: "Deriv's fresh proposal failed stake/payout validation. No order was sent." }, { status: 422 });
 
     const safeProposal = { id: proposalId, ask_price: askPrice, payout, spot: Number.isFinite(Number(proposal?.spot)) ? Number(proposal?.spot) : null, spot_time: Number.isFinite(Number(proposal?.spot_time)) ? Number(proposal?.spot_time) : null };
-    const admin = createAdminClient();
+    const payoutAnalysis = historicalRate.calibrated
+      ? evaluateFixedPayoutExpectedValue({ probabilityLowerBound: historicalRate.lowerBound95!, stake: askPrice, payout })
+      : null;
+    if (!historicalRate.calibrated || !payoutAnalysis?.positive) {
+      const details = historicalRate.calibrated && payoutAnalysis
+        ? `The conservative historical hit-rate bound is ${(historicalRate.lowerBound95! * 100).toFixed(1)}%, below the ${ (payoutAnalysis.breakEvenProbability * 100).toFixed(1)}% break-even rate for this quote; expected value ${account.currency} ${payoutAnalysis.expectedValue.toFixed(2)} per contract.`
+        : `Only ${historicalRate.samples} non-overlapping matured ${signal.direction} outcomes are available; at least 30 are required before payout value can be assessed.`;
+      return NextResponse.json({ error: `${details} No proposal was reserved and no trade was purchased.`, payoutAnalysis: { direction: signal.direction, durationMinutes: Number(signal.duration_minutes), samples: historicalRate.samples, observedWinRate: historicalRate.probability, conservativeWinRate: historicalRate.lowerBound95, breakEvenProbability: payoutAnalysis?.breakEvenProbability ?? null, expectedValue: payoutAnalysis?.expectedValue ?? null } }, { status: 422, headers: { "Cache-Control": "private, no-store" } });
+    }
     const { data: reserved, error: reserveError } = await admin.rpc("reserve_deriv_demo_contract_timed", {
       p_user_id: userId,
       p_signal_id: signal.id, p_account_id: account.account_id, p_currency: account.currency, p_contract_type: contractType,
       p_duration_value: parsed.data.durationMinutes, p_duration_unit: "m", p_stake: askPrice, p_proposal_id: proposalId, p_ask_price: askPrice,
       p_offered_payout: payout, p_spot: safeProposal.spot, p_spot_time: safeProposal.spot_time,
-      p_analysis_snapshot: { direction: analysis.direction, risk: analysis.risk, evidence_score: analysis.evidenceScore, evaluated_at: signal.evaluated_at, latest_tick_epoch: latestTick.epoch, candle_count: analysis.candleCount, reasons: analysis.evidence },
+      p_analysis_snapshot: { direction: analysis.direction, risk: analysis.risk, evidence_score: analysis.evidenceScore, evaluated_at: signal.evaluated_at, latest_tick_epoch: latestTick.epoch, candle_count: analysis.candleCount, reasons: analysis.evidence, empirical_probability: historicalRate.probability, empirical_lower_bound_95: historicalRate.lowerBound95, calibration_samples: historicalRate.samples, break_even_probability: payoutAnalysis.breakEvenProbability, expected_value_lower_bound: payoutAnalysis.expectedValue },
       p_proposal_response: safeProposal,
     });
     if (reserveError || typeof reserved !== "string") throw new Error(reserveError?.message ?? "risk_reservation_failed");
@@ -167,7 +191,7 @@ export async function POST(request: Request) {
     const { data: ready, error: readyError } = await admin.rpc("mark_deriv_demo_proposal_ready", { p_trade_id: tradeId, p_expires_at: expiresAt });
     if (readyError || ready !== true) throw new Error("proposal_persistence_failed");
 
-    return NextResponse.json({ tradeId, mode: "DEMO", direction: analysis.direction, contractType, stake: askPrice, payout, currency: account.currency, durationMinutes: parsed.data.durationMinutes, expiresAt: new Date(expiresAt).getTime(), status: "proposal_ready", systemStatus: centralSystemStatus("AWAITING_CONFIRMATION", { market: signal.market_symbol, detail: "Risk reservation succeeded. Review the verified Deriv proposal and explicitly confirm the Demo purchase." }) }, { status: 201, headers: { "Cache-Control": "private, no-store" } });
+    return NextResponse.json({ tradeId, mode: "DEMO", direction: analysis.direction, contractType, stake: askPrice, payout, currency: account.currency, durationMinutes: parsed.data.durationMinutes, expiresAt: new Date(expiresAt).getTime(), status: "proposal_ready", payoutAnalysis: { observedWinRate: historicalRate.probability, conservativeWinRate: historicalRate.lowerBound95, samples: historicalRate.samples, breakEvenProbability: payoutAnalysis.breakEvenProbability, expectedValue: payoutAnalysis.expectedValue }, systemStatus: centralSystemStatus("AWAITING_CONFIRMATION", { market: signal.market_symbol, detail: "Verified historical rate and actual Deriv payout have positive conservative expected value. Review and explicitly confirm the Demo purchase." }) }, { status: 201, headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {
     if (tradeId) try { await createAdminClient().rpc("mark_deriv_demo_purchase_state", { p_trade_id: tradeId, p_status: "rejected", p_error_code: "proposal_persistence_failed", p_response: {} }); } catch { /* A reserved quote remains risk-blocking until reconciliation. */ }
     return NextResponse.json({ error: userSafeError(error), ...(tradeId ? { tradeId } : {}) }, { status: tradeId ? 422 : 503 });

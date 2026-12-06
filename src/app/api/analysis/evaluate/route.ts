@@ -1,13 +1,15 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { analyzeAcrossTimeframes, readUserMarketAnnotations } from "@/lib/analysis/central-engine";
-import { createCentralDecision, requireConfirmedEntry } from "@/lib/analysis/decision";
+import { analyzeAcrossTimeframes, inferShortTermBias, readUserMarketAnnotations } from "@/lib/analysis/central-engine";
+import { createCentralDecision, promoteConfirmedBiasEntry, requireConfirmedEntry } from "@/lib/analysis/decision";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { fetchDerivMultiTimeframeData } from "@/lib/deriv/public-market";
 import { centralSystemStatus } from "@/lib/analysis/system-status";
 import { evaluateSetupOutcome, scanMarketStructure, type EntrySetup } from "@/lib/analysis/market-scanner";
+import { closedCandlesByTimeframe } from "@/lib/analysis/candle-completion";
 import { readSafeJson } from "@/lib/http/safe-json";
+import { estimateEmpiricalDirectionalRates } from "@/lib/analysis/rise-fall-calibration";
 
 export const dynamic = "force-dynamic";
 const payloadSchema = z.object({
@@ -40,33 +42,55 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: `Deriv market data could not be verified. Analysis was not created. Diagnostic: ${detail}` }, { status: 502, headers: { "Cache-Control": "private, no-store" } });
   }
   const now = Math.floor(Date.now() / 1000);
-  const candles = marketData.candlesByTimeframe[parsed.data.timeframe] ?? [];
-  if (marketData.ticks.length < 40 || candles.length < 30) return NextResponse.json({ error: "Deriv has not provided enough current tick and candle history for analysis." }, { status: 422 });
-  const latest = marketData.ticks.at(-1)!;
+  const latest = marketData.ticks.at(-1);
+  if (!latest || marketData.ticks.length < 40) return NextResponse.json({ error: "Deriv has not provided enough current tick history for analysis." }, { status: 422 });
+  const completedCandlesByTimeframe = closedCandlesByTimeframe(marketData.candlesByTimeframe, latest.epoch);
+  const candles = completedCandlesByTimeframe[parsed.data.timeframe] ?? [];
+  if (candles.length < 30) return NextResponse.json({ error: "Deriv has not provided enough fully closed candles for analysis." }, { status: 422 });
   const latestCandle = candles.at(-1)!;
   if (now - latest.epoch > 30 || latest.epoch > now + 5 || now - latestCandle.epoch > parsed.data.timeframe * 2 + 60 || latestCandle.epoch > now + 5) return NextResponse.json({ error: "Deriv market data is stale. Wait for a current quote and candle before analysis." }, { status: 422 });
   const evaluatedAt = new Date(latest.epoch * 1000).toISOString();
-  const tickRows = marketData.ticks.map(tick => ({ user_id: subject, market_symbol: parsed.data.symbol, observed_at: new Date(tick.epoch * 1000).toISOString(), price: tick.quote, source: "deriv_server_verified" }));
-  const { error: tickSaveError } = await admin.from("market_snapshots").upsert(tickRows, { onConflict: "user_id,market_symbol,observed_at,price" });
+  const latestStoredTick = await admin.from("market_snapshots").select("observed_at").eq("user_id", subject).eq("market_symbol", parsed.data.symbol).eq("source", "deriv_server_verified").order("observed_at", { ascending: false }).limit(1).maybeSingle();
+  if (latestStoredTick.error) return NextResponse.json({ error: "Verified Deriv observation history could not be checked." }, { status: 503 });
+  const storedThroughEpoch = latestStoredTick.data ? Math.floor(new Date(latestStoredTick.data.observed_at).getTime() / 1000) : 0;
+  const tickRows = marketData.ticks.filter(tick => tick.epoch > storedThroughEpoch).map(tick => ({ user_id: subject, market_symbol: parsed.data.symbol, observed_at: new Date(tick.epoch * 1000).toISOString(), price: tick.quote, source: "deriv_server_verified" }));
+  const { error: tickSaveError } = tickRows.length ? await admin.from("market_snapshots").upsert(tickRows, { onConflict: "user_id,market_symbol,observed_at,price" }) : { error: null };
   if (tickSaveError) return NextResponse.json({ error: "Verified Deriv observations could not be stored." }, { status: 503 });
   const { error: entrySaveError } = await admin.from("market_snapshots").upsert({ user_id: subject, market_symbol: parsed.data.symbol, observed_at: evaluatedAt, price: latest.quote, source: "deriv_server_verified" }, { onConflict: "user_id,market_symbol,observed_at,price" });
   if (entrySaveError) return NextResponse.json({ error: "The signal entry observation could not be saved." }, { status: 503 });
   const { data: entryObservation, error: entryLookupError } = await admin.from("market_snapshots").select("observation_seq").eq("user_id", subject).eq("market_symbol", parsed.data.symbol).eq("observed_at", evaluatedAt).eq("price", latest.quote).eq("source", "deriv_server_verified").order("observation_seq", { ascending: true }).limit(1).maybeSingle();
   if (entryLookupError || entryObservation?.observation_seq == null) return NextResponse.json({ error: "The signal entry observation could not be verified." }, { status: 503 });
-  const candlesToStore = Object.entries(marketData.candlesByTimeframe).flatMap(([timeframe, series]) => series.map(c => ({ user_id: subject, market_symbol: parsed.data.symbol, timeframe_seconds: Number(timeframe), candle_epoch: c.epoch, open: c.open, high: c.high, low: c.low, close: c.close, data_verified: true })));
-  const { error: candleSaveError } = await admin.from("market_candles").upsert(candlesToStore, { onConflict: "user_id,market_symbol,timeframe_seconds,candle_epoch" });
+  const candleWatermarks = await Promise.all(Object.keys(completedCandlesByTimeframe).map(async timeframe => {
+    const result = await admin.from("market_candles").select("candle_epoch").eq("user_id", subject).eq("market_symbol", parsed.data.symbol).eq("timeframe_seconds", Number(timeframe)).order("candle_epoch", { ascending: false }).limit(1).maybeSingle();
+    return { timeframe: Number(timeframe), epoch: result.data?.candle_epoch ? Number(result.data.candle_epoch) : 0, error: result.error };
+  }));
+  if (candleWatermarks.some(item => item.error)) return NextResponse.json({ error: "Verified candle history could not be checked." }, { status: 503 });
+  const latestStoredCandle = new Map(candleWatermarks.map(item => [item.timeframe, item.epoch]));
+  const candlesToStore = Object.entries(completedCandlesByTimeframe).flatMap(([timeframe, series]) => series.filter(c => c.epoch > (latestStoredCandle.get(Number(timeframe)) ?? 0)).map(c => ({ user_id: subject, market_symbol: parsed.data.symbol, timeframe_seconds: Number(timeframe), candle_epoch: c.epoch, open: c.open, high: c.high, low: c.low, close: c.close, data_verified: true })));
+  const { error: candleSaveError } = candlesToStore.length ? await admin.from("market_candles").upsert(candlesToStore, { onConflict: "user_id,market_symbol,timeframe_seconds,candle_epoch" }) : { error: null };
   if (candleSaveError) return NextResponse.json({ error: "Verified Deriv candles could not be stored." }, { status: 503 });
   const historyLookups = await Promise.all([3600, 86400].map(age => admin.from("market_snapshots").select("price,observed_at").eq("user_id", subject).eq("market_symbol", parsed.data.symbol).eq("source", "deriv_server_verified").lte("observed_at", new Date((latest.epoch - age) * 1000).toISOString()).order("observed_at", { ascending: false }).order("observation_seq", { ascending: false }).limit(1).maybeSingle()));
   const historicalTicks = historyLookups.flatMap(result => result.data ? [{ quote: Number(result.data.price), epoch: Math.floor(new Date(result.data.observed_at).getTime() / 1000) }] : []);
   historicalTicks.push(latest);
-  const { analysis, timeframeAnalyses, timeframeConfirmation } = analyzeAcrossTimeframes({ ticks: marketData.ticks, candlesByTimeframe: marketData.candlesByTimeframe, primaryTimeframe: parsed.data.timeframe, contractDurationMinutes: parsed.data.durationMinutes, historicalTicks });
-  const strategyVersion = "central-engine-v2";
-  const [signalPerformanceResult, learningResult, riskResult, annotationResult] = await Promise.all([
+  const { analysis, timeframeAnalyses, timeframeConfirmation } = analyzeAcrossTimeframes({ ticks: marketData.ticks, candlesByTimeframe: completedCandlesByTimeframe, primaryTimeframe: parsed.data.timeframe, contractDurationMinutes: parsed.data.durationMinutes, historicalTicks, asOfEpoch: latest.epoch });
+  const strategyVersion = "central-engine-v3-entry-confirmation";
+  const durations = [1, 2, 5, 10, 15] as const;
+  const [signalPerformanceResult, learningResult, riskResult, annotationResult, ...calibrationResults] = await Promise.all([
     supabase.rpc("get_signal_performance", { p_market_symbol: parsed.data.symbol }),
     supabase.rpc("get_strategy_learning_performance", { p_market_symbol: parsed.data.symbol }),
     supabase.from("deriv_demo_risk_settings").select("trading_enabled,emergency_stop,max_stake,daily_loss_limit,max_open_contracts").eq("user_id", subject).maybeSingle(),
     supabase.from("chart_drawings").select("drawings").eq("user_id", subject).eq("market_symbol", parsed.data.symbol).maybeSingle(),
+    ...durations.map(duration => admin.from("ai_signals").select("direction,outcome,evaluated_epoch")
+      .eq("user_id", subject).eq("market_symbol", parsed.data.symbol)
+      .eq("timeframe_seconds", parsed.data.timeframe).eq("duration_minutes", duration)
+      .eq("strategy_version", strategyVersion).eq("data_verified", true)
+      .in("outcome", ["win", "loss"]).lt("evaluated_epoch", latest.epoch)
+      .order("evaluated_epoch", { ascending: false }).limit(1000)),
   ]);
+  const ratesByDuration = Object.fromEntries(durations.map((duration, index) => [duration, estimateEmpiricalDirectionalRates(
+    (calibrationResults[index]?.data ?? []).map(item => ({ direction: item.direction as "RISE" | "FALL" | "WAIT", outcome: item.outcome as "win" | "loss" | "neutral" | null, evaluatedEpoch: Number(item.evaluated_epoch) })), duration, latest.epoch,
+  )]));
+  const empiricalRates = ratesByDuration[parsed.data.durationMinutes];
   const signalPerformance = Array.isArray(signalPerformanceResult.data) ? signalPerformanceResult.data[0] : null;
   const learningRows = Array.isArray(learningResult.data) ? learningResult.data : [];
     const learned = learningRows.find((item: Record<string, unknown>) => item.market_symbol === parsed.data.symbol && item.timeframe_seconds === parsed.data.timeframe && item.strategy_version === strategyVersion) as Record<string, unknown> | undefined;
@@ -102,9 +126,25 @@ export async function POST(request: Request) {
       sessionLimits: "ENFORCED_BY_DERIV_DEMO_RISK_ENGINE",
     },
   });
-  const marketScan = scanMarketStructure({ market: parsed.data.symbol, timeframeSeconds: parsed.data.timeframe, durationMinutes: parsed.data.durationMinutes, ticks: marketData.ticks, candles, analysis, centralDirection: provisionalDecision.direction, timeframeAligned: timeframeConfirmation.status === "ALIGNED", analyzedTimeframes: timeframes.filter(period => (marketData.candlesByTimeframe[period]?.length ?? 0) > 0), now: latest.epoch });
-  const entrySetup = provisionalDecision.direction === "RISE" || provisionalDecision.direction === "FALL" ? marketScan?.setups[provisionalDecision.direction] ?? null : null;
-  const decision = requireConfirmedEntry(provisionalDecision, entrySetup);
+  const shortTermBias = inferShortTermBias(analysis);
+  const scanDirection = provisionalDecision.direction === "WAIT" ? shortTermBias : provisionalDecision.direction;
+  const timeframeAllowsEntry = timeframeConfirmation.status === "ALIGNED" || timeframeConfirmation.status === "NEUTRAL";
+  const marketScan = scanMarketStructure({ market: parsed.data.symbol, timeframeSeconds: parsed.data.timeframe, durationMinutes: parsed.data.durationMinutes, ticks: marketData.ticks, candles, analysis, centralDirection: scanDirection, timeframeAligned: timeframeConfirmation.status === "ALIGNED", timeframeAllowsEntry, analyzedTimeframes: timeframes.filter(period => (completedCandlesByTimeframe[period]?.length ?? 0) > 0), now: latest.epoch });
+  const durationOutlook = [1, 2, 5, 10, 15].map(durationMinutes => {
+    const evaluated = analyzeAcrossTimeframes({ ticks: marketData.ticks, candlesByTimeframe: completedCandlesByTimeframe, primaryTimeframe: parsed.data.timeframe, contractDurationMinutes: durationMinutes, historicalTicks, asOfEpoch: latest.epoch });
+    const bias = inferShortTermBias(evaluated.analysis);
+    const allowsEntry = evaluated.timeframeConfirmation.status === "ALIGNED" || evaluated.timeframeConfirmation.status === "NEUTRAL";
+    const scan = scanMarketStructure({ market: parsed.data.symbol, timeframeSeconds: parsed.data.timeframe, durationMinutes, ticks: marketData.ticks, candles, analysis: evaluated.analysis, centralDirection: bias, timeframeAligned: evaluated.timeframeConfirmation.status === "ALIGNED", timeframeAllowsEntry: allowsEntry, analyzedTimeframes: timeframes.filter(period => (completedCandlesByTimeframe[period]?.length ?? 0) > 0), now: latest.epoch });
+    const setup = bias === "RISE" || bias === "FALL" ? scan?.setups[bias] ?? null : null;
+    const rate = bias === "RISE" || bias === "FALL" ? ratesByDuration[durationMinutes][bias] : null;
+    const entryConfirmed = setup?.status === "CONFIRMED" && allowsEntry && !["high", "unassessed"].includes(evaluated.analysis.risk);
+    return { durationMinutes, direction: entryConfirmed ? bias : "WAIT", entryStatus: setup?.status ?? "WAIT", empiricalRate: rate };
+  });
+  const recommendedDuration = durationOutlook.filter(item => item.direction !== "WAIT" && item.empiricalRate?.calibrated && item.empiricalRate.lowerBound95 !== null)
+    .sort((a, b) => (b.empiricalRate?.lowerBound95 ?? 0) - (a.empiricalRate?.lowerBound95 ?? 0))[0] ?? null;
+  const entrySetup = scanDirection === "RISE" || scanDirection === "FALL" ? marketScan?.setups[scanDirection] ?? null : null;
+  const biasConfirmed = promoteConfirmedBiasEntry(provisionalDecision, shortTermBias, entrySetup);
+  const decision = requireConfirmedEntry(biasConfirmed, biasConfirmed.direction === "RISE" || biasConfirmed.direction === "FALL" ? marketScan?.setups[biasConfirmed.direction] ?? null : null);
   const finalAnalysis = { ...analysis, direction: decision.direction, evidenceScore: decision.direction === "WAIT" ? 0 : analysis.evidenceScore, rejectionReasons: decision.rejectionReasons, explanation: decision.explanation };
   const row = {
     user_id: subject,
@@ -120,8 +160,8 @@ export async function POST(request: Request) {
     outcome_horizon_seconds: parsed.data.durationMinutes * 60,
     data_verified: true,
     evidence_score: decision.direction === "WAIT" ? 0 : analysis.evidenceScore,
-    confidence: null,
-    confidence_kind: "uncalibrated",
+    confidence: decision.direction === "RISE" || decision.direction === "FALL" ? empiricalRates[decision.direction].probability : null,
+    confidence_kind: decision.direction !== "WAIT" && empiricalRates[decision.direction].calibrated ? "statistical" : "uncalibrated",
     timeframe_seconds: parsed.data.timeframe,
     strategy_version: strategyVersion,
     risk_level: analysis.risk,
@@ -186,5 +226,5 @@ export async function POST(request: Request) {
     const { data: recent } = await admin.from("risk_events").select("id").eq("user_id", subject).eq("market_symbol", parsed.data.symbol).eq("event_type", event.eventType).gte("created_at", since).limit(1);
     if (!recent?.length) await admin.from("risk_events").insert({ user_id: subject, market_symbol: parsed.data.symbol, severity: event.severity, event_type: event.eventType, details: event.details });
   }
-  return NextResponse.json({ analysis: finalAnalysis, decision, marketScan, systemStatus: centralSystemStatus(decision.direction === "WAIT" ? "WAITING_FOR_OPPORTUNITY" : "OPPORTUNITY_DETECTED", { market: parsed.data.symbol, detail: decision.direction === "WAIT" ? decision.explanation : "A verified directional setup passed market and timeframe checks; execution still requires risk validation." }), timeframeAnalyses: timeframeAnalyses.map(item => ({ timeframeSeconds: item.timeframeSeconds, ema9: item.analysis.emaFast, ema21: item.analysis.emaSlow, ema50: item.analysis.ema50, macd: item.analysis.macd, macdSignal: item.analysis.macdSignal, structure: item.analysis.structure })), timeframeConfirmation, signalRecorded: Boolean(data?.id), signalId: data?.id ?? null }, { headers: { "Cache-Control": "private, no-store" } });
+  return NextResponse.json({ analysis: finalAnalysis, decision, marketScan, empiricalDirectionalRates: { durationMinutes: parsed.data.durationMinutes, timeframeSeconds: parsed.data.timeframe, method: "non-overlapping matured outcomes for this user, market, timeframe, duration, and strategy", minimumSamplesPerDirection: 30, RISE: empiricalRates.RISE, FALL: empiricalRates.FALL }, durationOutlook: { recommendation: recommendedDuration ? { durationMinutes: recommendedDuration.durationMinutes, direction: recommendedDuration.direction, conservativeHistoricalRate: recommendedDuration.empiricalRate?.lowerBound95, sampleCount: recommendedDuration.empiricalRate?.samples, note: "Strongest calibrated history among current confirmed entries; verify the live quote expected value before purchase." } : null, candidates: durationOutlook }, systemStatus: centralSystemStatus(decision.direction === "WAIT" ? "WAITING_FOR_OPPORTUNITY" : "OPPORTUNITY_DETECTED", { market: parsed.data.symbol, detail: decision.direction === "WAIT" ? decision.explanation : "A verified directional setup passed market and timeframe checks; execution still requires risk validation." }), timeframeAnalyses: timeframeAnalyses.map(item => ({ timeframeSeconds: item.timeframeSeconds, ema9: item.analysis.emaFast, ema21: item.analysis.emaSlow, ema50: item.analysis.ema50, macd: item.analysis.macd, macdSignal: item.analysis.macdSignal, structure: item.analysis.structure })), timeframeConfirmation, signalRecorded: Boolean(data?.id), signalId: data?.id ?? null }, { headers: { "Cache-Control": "private, no-store" } });
 }

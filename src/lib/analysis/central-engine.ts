@@ -1,6 +1,7 @@
-import { analyzeMarketData, type Analysis, type CandleObservation, type TickObservation } from "@/lib/analysis/engine";
-import type { TimeframeConfirmation } from "@/lib/analysis/decision";
-export { readUserMarketAnnotations } from "@/lib/chart/drawings";
+import { analyzeMarketData, type Analysis, type CandleObservation, type TickObservation } from "./engine.ts";
+import type { TimeframeConfirmation } from "./decision.ts";
+import { closedCandlesByTimeframe } from "./candle-completion.ts";
+export { readUserMarketAnnotations } from "../chart/drawings.ts";
 
 export function analyzeAcrossTimeframes(input: {
   ticks: TickObservation[];
@@ -8,9 +9,15 @@ export function analyzeAcrossTimeframes(input: {
   primaryTimeframe: number;
   contractDurationMinutes?: number;
   historicalTicks?: TickObservation[];
+  asOfEpoch?: number;
 }) {
-  const confirmationWindowSeconds = Math.max(input.primaryTimeframe, (input.contractDurationMinutes ?? 1) * 60 * 3);
-  const timeframeAnalyses = Object.entries(input.candlesByTimeframe).map(([timeframe, candles]) => ({
+  // Only candles at or below the selected contract horizon can veto an entry.
+  // Slower frames remain visible as context, but a 15m trend must not block a
+  // 5m Rise/Fall contract by itself.
+  const confirmationWindowSeconds = Math.max(input.primaryTimeframe, (input.contractDurationMinutes ?? 1) * 60);
+  const asOfEpoch = input.asOfEpoch ?? input.ticks.reduce((latest, tick) => Number.isFinite(tick.epoch) ? Math.max(latest, tick.epoch) : latest, 0);
+  const completedCandlesByTimeframe = closedCandlesByTimeframe(input.candlesByTimeframe, asOfEpoch);
+  const timeframeAnalyses = Object.entries(completedCandlesByTimeframe).map(([timeframe, candles]) => ({
     timeframeSeconds: Number(timeframe),
     analysis: analyzeMarketData({ ticks: input.ticks, candles, ...(Number(timeframe) === input.primaryTimeframe ? { historicalTicks: input.historicalTicks } : {}) }),
   }));
@@ -23,8 +30,9 @@ export function analyzeAcrossTimeframes(input: {
     const fall = emaFast < emaSlow && emaSlow < ema50 && macd < macdSignal;
     return rise || fall ? [{ timeframeSeconds: item.timeframeSeconds, direction: rise ? "RISE" as const : "FALL" as const }] : [];
   });
-  const alignedTimeframes = trends.filter(item => item.direction === analysis.direction).map(item => item.timeframeSeconds);
-  const conflictTimeframes = trends.filter(item => item.direction !== analysis.direction).map(item => item.timeframeSeconds);
+  const referenceDirection = inferShortTermBias(analysis);
+  const alignedTimeframes = trends.filter(item => item.direction === referenceDirection).map(item => item.timeframeSeconds);
+  const conflictTimeframes = trends.filter(item => item.direction !== referenceDirection).map(item => item.timeframeSeconds);
   const unavailableTimeframes = confirmationAnalyses.map(item => item.timeframeSeconds).filter(value => !trends.some(item => item.timeframeSeconds === value));
   // An unavailable/sideways longer horizon is not a conflict. Require a
   // majority of the horizons that actually produced a direction, and fail
@@ -33,8 +41,22 @@ export function analyzeAcrossTimeframes(input: {
   // Larger horizons often have no clean EMA/MACD trend during a range. Treat
   // those as neutral; a clear opposing majority is the blocking condition.
   const enoughDirectionalEvidence = alignedTimeframes.length >= Math.ceil(directionalTimeframes / 2);
-  const timeframeConfirmation: TimeframeConfirmation = analysis.direction === "WAIT" || conflictTimeframes.length > alignedTimeframes.length
-    ? { status: conflictTimeframes.length > alignedTimeframes.length ? "CONFLICT" : "INSUFFICIENT", alignedTimeframes, conflictTimeframes, unavailableTimeframes }
-    : { status: enoughDirectionalEvidence ? "ALIGNED" : "INSUFFICIENT", alignedTimeframes, conflictTimeframes, unavailableTimeframes };
-  return { analysis, timeframeAnalyses, timeframeConfirmation };
+  const timeframeConfirmation: TimeframeConfirmation = referenceDirection === "WAIT"
+    ? { status: "INSUFFICIENT", alignedTimeframes, conflictTimeframes: [], unavailableTimeframes, referenceDirection: null }
+    : conflictTimeframes.length > alignedTimeframes.length
+      ? { status: "CONFLICT", alignedTimeframes, conflictTimeframes, unavailableTimeframes, referenceDirection }
+      : directionalTimeframes === 0
+        ? { status: "NEUTRAL", alignedTimeframes, conflictTimeframes, unavailableTimeframes, referenceDirection }
+        : { status: enoughDirectionalEvidence ? "ALIGNED" : "INSUFFICIENT", alignedTimeframes, conflictTimeframes, unavailableTimeframes, referenceDirection };
+  return { analysis, timeframeAnalyses, timeframeConfirmation, closedCandlesByTimeframe: completedCandlesByTimeframe };
+}
+
+/** Keep a real two-of-three short-term bias available while candle structure is pending. */
+export function inferShortTermBias(analysis: Pick<Analysis, "direction" | "trendBps" | "momentumBps" | "emaFast" | "emaSlow">): Analysis["direction"] {
+  if (analysis.direction !== "WAIT") return analysis.direction;
+  const signs = [analysis.trendBps, analysis.momentumBps, analysis.emaFast !== null && analysis.emaSlow !== null ? analysis.emaFast - analysis.emaSlow : null]
+    .map(value => value === null ? 0 : Math.sign(value));
+  const rise = signs.filter(value => value > 0).length;
+  const fall = signs.filter(value => value < 0).length;
+  return rise >= 2 ? "RISE" : fall >= 2 ? "FALL" : "WAIT";
 }

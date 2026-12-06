@@ -5,3 +5,7 @@
 .trade-automate-button{cursor:pointer;opacity:1}.trade-automate-button[aria-pressed=true]{border-color:#478a68;background:#16372a;color:#d8fff0}
 
 .trade-automate-button{cursor:pointer;opacity:1}.trade-automate-button[aria-pressed=true]{border-color:#478a68;background:#16372a;color:#d8fff0}
+.trade-probability-summary{display:grid;gap:3px;color:#87949a;font-size:7px;line-height:1.4}
+.trade-probability-summary span{overflow-wrap:anywhere}
+@media(max-width:760px){.trade-probability-summary{font-size:8px}}
+.trade-bias-label{display:block;color:#9aa7a4;font-size:8px;font-weight:700;letter-spacing:.35px}

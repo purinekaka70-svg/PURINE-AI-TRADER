@@ -3,14 +3,17 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { analyzeMarketData, type CandleObservation, type TickObservation } from "../src/lib/analysis/engine.ts";
+import { analyzeAcrossTimeframes, inferShortTermBias } from "../src/lib/analysis/central-engine.ts";
+import { closedCandlesByTimeframe } from "../src/lib/analysis/candle-completion.ts";
 import { runWalkForwardBacktest } from "../src/lib/analysis/backtest.ts";
-import { createCentralDecision, requireConfirmedEntry } from "../src/lib/analysis/decision.ts";
+import { createCentralDecision, promoteConfirmedBiasEntry, requireConfirmedEntry } from "../src/lib/analysis/decision.ts";
 import { authorizeTradeDirection } from "../src/lib/analysis/trade-authorization.ts";
 import { verifyVisualMarket } from "../src/lib/analysis/visual-verification.ts";
 import { DRAWING_GROUPS, DRAWING_LABELS, DRAWING_TOOLS, drawingPointCount, type ChartDrawing, type DrawingTool } from "../src/lib/chart/drawings.ts";
 import { readUserMarketAnnotations } from "../src/lib/chart/drawings.ts";
 import { ChartDrawingPrimitive } from "../src/components/dashboard/chart-drawing-primitive.ts";
 import { evaluateSetupOutcome, scanMarketStructure } from "../src/lib/analysis/market-scanner.ts";
+import { estimateEmpiricalDirectionalRates, evaluateFixedPayoutExpectedValue } from "../src/lib/analysis/rise-fall-calibration.ts";
 import { analyzeMarketStructure } from "../src/lib/analysis/market-structure.ts";
 
 function fixture() {
@@ -69,10 +72,10 @@ test("quote and purchase APIs use one direction gate and the UI has WAIT purchas
   const quote = readFileSync(join(process.cwd(), "src/app/api/deriv/demo/trades/route.ts"), "utf8");
   const purchase = readFileSync(join(process.cwd(), "src/app/api/deriv/demo/trades/[id]/purchase/route.ts"), "utf8");
   assert.match(terminal, /const tradeDecision = .*freshScan\?\.direction/);
-  assert.match(terminal, /disabled=\{demoBusy\} onClick=\{\(\) => requestDemoQuote\("RISE"\)\}/);
-  assert.match(terminal, /disabled=\{demoBusy\} onClick=\{\(\) => requestDemoQuote\("FALL"\)\}/);
+  assert.match(terminal, /disabled=\{demoBusy \|\| !canRequestScannedTrade \|\| freshScan\?\.direction !== "RISE"\}[^>]*onClick=\{\(\) => requestDemoQuote\("RISE"\)\}/);
+  assert.match(terminal, /disabled=\{demoBusy \|\| !canRequestScannedTrade \|\| freshScan\?\.direction !== "FALL"\}[^>]*onClick=\{\(\) => requestDemoQuote\("FALL"\)\}/);
   assert.match(terminal, /if \(blockReason\) \{ setDemoError\(blockReason\); return; \}/);
-  assert.match(terminal, /A quote does not change your balance/);
+  assert.match(terminal, /This quote is not a trade and has not changed your balance/);
   assert.match(terminal, /loadAccount\(demoProposal\.accountId\)/);
   assert.match(terminal, /WAIT — NO TRADE/);
   assert.match(terminal, /dashboardDecision = latestDashboardSignal\?\.direction \?\? "WAIT"/);
@@ -119,6 +122,82 @@ test("malformed candle OHLC is ignored", () => {
   candles[49] = { ...candles[49], low: candles[49].high + 1 };
   const result = analyzeMarketData({ ticks, candles });
   assert.equal(result.candleCount, 49);
+});
+
+test("tick indicators normalize out-of-order input before selecting recent momentum", () => {
+  const { ticks, candles } = fixture();
+  const ordered = analyzeMarketData({ ticks, candles });
+  const shuffled = analyzeMarketData({ ticks: [...ticks].reverse(), candles });
+  assert.equal(shuffled.direction, ordered.direction);
+  assert.equal(shuffled.trendBps, ordered.trendBps);
+  assert.equal(shuffled.momentumBps, ordered.momentumBps);
+});
+
+test("recorded Deriv snapshot excludes still-forming timeframe candles from analysis", () => {
+  const recorded = JSON.parse(readFileSync(join(process.cwd(), "tests/fixtures/deriv-1HZ100V-recorded-20261206.json"), "utf8")) as {
+    source: string; symbol: string; fetchedAt: string; ticks: TickObservation[]; candlesByTimeframe: Record<number, CandleObservation[]>;
+  };
+  assert.match(recorded.source, /^Deriv public market-data WebSocket/);
+  assert.equal(recorded.symbol, "1HZ100V");
+  const asOf = recorded.ticks.at(-1)!.epoch;
+  const completed = closedCandlesByTimeframe(recorded.candlesByTimeframe, asOf);
+  for (const [timeframe, candles] of Object.entries(completed)) {
+    assert.ok(candles.length > 30, `${timeframe}s completed history should remain usable`);
+    assert.ok(candles.every(candle => candle.epoch + Number(timeframe) <= asOf), `${timeframe}s analysis must exclude partial/future candles`);
+    assert.ok(candles.length < recorded.candlesByTimeframe[Number(timeframe)].length, `${timeframe}s latest Deriv candle was still forming at snapshot time`);
+  }
+});
+
+test("recorded Deriv tick replay evaluates the real decision and entry pipeline without look-ahead", () => {
+  const snapshot = JSON.parse(readFileSync(join(process.cwd(), "tests/fixtures/deriv-1HZ100V-recorded-20261206.json"), "utf8")) as {
+    source: string; symbol: string; ticks: TickObservation[]; candlesByTimeframe: Record<number, CandleObservation[]>;
+  };
+  const tickHistory = JSON.parse(readFileSync(join(process.cwd(), "tests/fixtures/deriv-1HZ100V-ticks-20261206.json"), "utf8")) as { source: string; ticks: TickObservation[] };
+  assert.match(tickHistory.source, /^Deriv public market-data WebSocket/);
+  const maxEpoch = snapshot.ticks.at(-1)!.epoch;
+  const ticks = tickHistory.ticks.filter(tick => tick.epoch <= maxEpoch).sort((a, b) => a.epoch - b.epoch);
+  const sampleEpochs = Array.from({ length: Math.floor((maxEpoch - ticks[120].epoch) / 60) }, (_, index) => ticks[120].epoch + index * 60);
+  const durationMetrics = [5, 10, 15].map(durationMinutes => {
+    const tally = { samples: 0, rise: 0, fall: 0, wait: 0, resolvedSignals: 0, directionallyCorrect: 0, meanMoveBps: 0 };
+    const waitReasons = new Map<string, number>();
+    for (const epoch of sampleEpochs) {
+      const observed = ticks.filter(tick => tick.epoch <= epoch).slice(-120);
+      if (observed.length < 40) continue;
+      const current = observed.at(-1)!;
+      const { analysis, timeframeConfirmation } = analyzeAcrossTimeframes({ ticks: observed, candlesByTimeframe: snapshot.candlesByTimeframe, primaryTimeframe: 60, contractDurationMinutes: durationMinutes, asOfEpoch: current.epoch });
+      const provisional = createCentralDecision({
+        analysis, market: snapshot.symbol, timeframeSeconds: 60, evaluatedAt: new Date(current.epoch * 1000).toISOString(), expiresAt: new Date((current.epoch + 60) * 1000).toISOString(),
+        apiVerification: "VERIFIED", visualVerification: "NOT_SHARED", timeframeConfirmation,
+        performance: { availability: "UNKNOWN", resolvedDirectionalSignals: 0, correctDirectionalSignals: 0, directionalHitRate: null, confidenceCalibrationAvailable: false },
+        risk: { level: analysis.risk, tradingEnabled: true, emergencyStop: false, maxStake: 1, dailyLossLimit: 5, maxOpenContracts: 1, sessionLimits: "ENFORCED_BY_DERIV_DEMO_RISK_ENGINE" },
+      });
+      const candles = closedCandlesByTimeframe(snapshot.candlesByTimeframe, current.epoch)[60] ?? [];
+      const bias = inferShortTermBias(analysis);
+      const scanDirection = provisional.direction === "WAIT" ? bias : provisional.direction;
+      const timeframeAllowsEntry = timeframeConfirmation.status === "ALIGNED" || timeframeConfirmation.status === "NEUTRAL";
+      const scan = scanMarketStructure({ market: snapshot.symbol, timeframeSeconds: 60, durationMinutes, ticks: observed, candles, analysis, centralDirection: scanDirection, timeframeAligned: timeframeConfirmation.status === "ALIGNED", timeframeAllowsEntry, now: current.epoch });
+      const setup = scanDirection === "RISE" || scanDirection === "FALL" ? scan?.setups[scanDirection] ?? null : null;
+      const biasConfirmed = promoteConfirmedBiasEntry(provisional, bias, setup);
+      const decision = requireConfirmedEntry(biasConfirmed, biasConfirmed.direction === "RISE" || biasConfirmed.direction === "FALL" ? scan?.setups[biasConfirmed.direction] ?? null : null);
+      tally.samples++;
+      if (decision.direction === "RISE") tally.rise++;
+      else if (decision.direction === "FALL") tally.fall++;
+      else tally.wait++;
+      for (const reason of decision.rejectionReasons) waitReasons.set(reason, (waitReasons.get(reason) ?? 0) + 1);
+      const future = ticks.find(tick => tick.epoch >= current.epoch + durationMinutes * 60);
+      if (future && decision.direction !== "WAIT") {
+        tally.resolvedSignals++;
+        const moveBps = (future.quote / current.quote - 1) * 10_000;
+        tally.meanMoveBps += decision.direction === "RISE" ? moveBps : -moveBps;
+        if ((decision.direction === "RISE" && moveBps > 0) || (decision.direction === "FALL" && moveBps < 0)) tally.directionallyCorrect++;
+      }
+    }
+    const dominantWaitReasons = [...waitReasons.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5);
+    console.log(`Deriv 1HZ100V replay ${durationMinutes}m`, { ...tally, directionalAccuracy: tally.resolvedSignals ? tally.directionallyCorrect / tally.resolvedSignals : null, averageSignedMoveBps: tally.resolvedSignals ? tally.meanMoveBps / tally.resolvedSignals : null, dominantWaitReasons });
+    assert.ok(tally.samples >= 20, `expected a meaningful replay sample for ${durationMinutes}m`);
+    return tally;
+  });
+  assert.deepEqual(durationMetrics.map(metric => metric.samples), [durationMetrics[0].samples, durationMetrics[0].samples, durationMetrics[0].samples]);
 });
 
 test("tick benchmark reports a real chronological holdout sample", () => {
@@ -178,9 +257,65 @@ test("stored longer-horizon disagreement is context instead of a short-term veto
 
 test("higher-timeframe checks are bounded by the selected contract horizon", () => {
   const central = readFileSync(join(process.cwd(), "src/lib/analysis/central-engine.ts"), "utf8");
-  assert.match(central, /const confirmationWindowSeconds = Math\.max\(input\.primaryTimeframe, \(input\.contractDurationMinutes \?\? 1\) \* 60 \* 3\)/);
+  assert.match(central, /const confirmationWindowSeconds = Math\.max\(input\.primaryTimeframe, \(input\.contractDurationMinutes \?\? 1\) \* 60\)/);
   assert.match(central, /item\.timeframeSeconds <= confirmationWindowSeconds/);
   assert.match(central, /const unavailableTimeframes = confirmationAnalyses\.map/);
+});
+
+test("a pending candle keeps its short-term two-of-three bias and longer context cannot mislabel WAIT as conflict", () => {
+  const { ticks, candles } = fixture();
+  const raw = analyzeMarketData({ ticks, candles });
+  const pending = { ...raw, direction: "WAIT" as const };
+  assert.equal(inferShortTermBias(pending), "RISE");
+  const decision = createCentralDecision({
+    analysis: pending, market: "R_100", timeframeSeconds: 60, evaluatedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 30_000).toISOString(),
+    apiVerification: "VERIFIED", visualVerification: "NOT_SHARED",
+    timeframeConfirmation: { status: "ALIGNED", alignedTimeframes: [300], conflictTimeframes: [], unavailableTimeframes: [], referenceDirection: "RISE" },
+    performance: { availability: "UNKNOWN", resolvedDirectionalSignals: 0, correctDirectionalSignals: 0, directionalHitRate: null, confidenceCalibrationAvailable: false },
+    risk: { level: raw.risk, tradingEnabled: true, emergencyStop: false, maxStake: 1, dailyLossLimit: 5, maxOpenContracts: 1, sessionLimits: "ENFORCED_BY_DERIV_DEMO_RISK_ENGINE" },
+  });
+  assert.equal(decision.direction, "WAIT", "a directional bias does not bypass the missing candle trigger");
+  assert.ok(!decision.rejectionReasons.some(reason => reason.includes("conflict")));
+});
+
+test("a WAIT caused only by missing candle structure can promote after the bounded entry confirms", () => {
+  const { ticks, candles } = fixture();
+  const raw = analyzeMarketData({ ticks, candles });
+  const pending = { ...raw, direction: "WAIT" as const, rejectionReasons: ["A candle structure confirmation is missing."] };
+  const decision = createCentralDecision({
+    analysis: pending, market: "R_100", timeframeSeconds: 60, evaluatedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 30_000).toISOString(),
+    apiVerification: "VERIFIED", visualVerification: "NOT_SHARED",
+    timeframeConfirmation: { status: "ALIGNED", alignedTimeframes: [300], conflictTimeframes: [], unavailableTimeframes: [], referenceDirection: "RISE" },
+    performance: { availability: "UNKNOWN", resolvedDirectionalSignals: 0, correctDirectionalSignals: 0, directionalHitRate: null, confidenceCalibrationAvailable: false },
+    risk: { level: "moderate", tradingEnabled: true, emergencyStop: false, maxStake: 1, dailyLossLimit: 5, maxOpenContracts: 1, sessionLimits: "ENFORCED_BY_DERIV_DEMO_RISK_ENGINE" },
+  });
+  const setup = { direction: "RISE", status: "CONFIRMED", reason: "zone, candle, and momentum confirmed" };
+  const promoted = promoteConfirmedBiasEntry(decision, "RISE", setup);
+  assert.equal(promoted.direction, "RISE");
+  assert.equal(promoted.riskAssessment.executionEligible, false, "market eligibility is not broker risk authorization");
+  assert.equal(requireConfirmedEntry(promoted, setup).direction, "RISE");
+  assert.equal(promoteConfirmedBiasEntry(decision, "RISE", { ...setup, status: "POTENTIAL" }).direction, "WAIT");
+  assert.equal(promoteConfirmedBiasEntry(decision, "RISE", setup).direction, "RISE");
+  const conflictDecision = { ...decision, timeframeConfirmation: { status: "CONFLICT" as const, alignedTimeframes: [], conflictTimeframes: [300], unavailableTimeframes: [], referenceDirection: "RISE" as const } };
+  assert.equal(promoteConfirmedBiasEntry(conflictDecision, "RISE", setup).direction, "WAIT");
+  const highRiskDecision = { ...decision, riskAssessment: { ...decision.riskAssessment, level: "high" as const } };
+  assert.equal(promoteConfirmedBiasEntry(highRiskDecision, "RISE", setup).direction, "WAIT");
+});
+
+test("5m contracts ignore a 15m-only directional veto while retaining the 5m confirmation", () => {
+  const makeCandles = (period: number, direction: 1 | -1, base: number): CandleObservation[] => Array.from({ length: 80 }, (_, index) => {
+    const open = base + direction * index * 0.1;
+    const close = open + direction * 0.1;
+    return { epoch: 1_700_000_000 + 80 * 3600 - 80 * period + index * period, open, high: Math.max(open, close) + 0.01, low: Math.min(open, close) - 0.01, close };
+  });
+  const candlesByTimeframe = { 60: makeCandles(60, 1, 100), 300: makeCandles(300, 1, 100), 900: makeCandles(900, -1, 200), 3600: makeCandles(3600, -1, 300) };
+  const asOf = candlesByTimeframe[60].at(-1)!.epoch + 60;
+  const ticks: TickObservation[] = Array.from({ length: 120 }, (_, index) => ({ quote: 108 + index * 0.001, epoch: asOf - 119 + index }));
+  const result = analyzeAcrossTimeframes({ ticks, candlesByTimeframe, primaryTimeframe: 60, contractDurationMinutes: 5, asOfEpoch: asOf });
+  assert.equal(result.analysis.direction, "RISE", result.analysis.explanation);
+  assert.deepEqual(result.timeframeConfirmation.alignedTimeframes, [300]);
+  assert.deepEqual(result.timeframeConfirmation.conflictTimeframes, []);
+  assert.equal(result.timeframeConfirmation.status, "ALIGNED");
 });
 
 test("paper migration keeps broker execution out and defines database risk guards", () => {
@@ -264,14 +399,14 @@ test("Trade scan uses verified Deriv analysis and only enables a fresh matching 
   assert.match(terminal, /SCAN MARKET/);
   assert.match(terminal, /freshScan\.direction !== "WAIT"/);
   assert.match(terminal, /const forecastDirection = freshScan\?\.direction/);
-  assert.match(terminal, /outside the planned retest zone/);
+  assert.match(terminal, /is \$\{distance\.toFixed\(2\)\} points \$\{side\} the \$\{plan\}/);
   assert.match(terminal, /stake is not submitted/);
   assert.match(terminal, /AI ENTRY STATUS/);
   assert.doesNotMatch(terminal, /WAIT: no order can be requested\. Rescan after the next market movement/);
   assert.match(terminal, /scanResult\.durationMinutes === contractDurationMinutes/);
   assert.match(terminal, /executeDemo\(freshScan\.signalId, freshScan\.direction/);
   assert.match(terminal, /useState\(5\)/);
-  assert.match(terminal, /\[5, 10, 15\]\.map\(value/);
+  assert.match(terminal, /\[1, 2, 5, 10, 15\]\.map\(value/);
   assert.match(terminal, /Auto scans every 15 seconds/);
   assert.doesNotMatch(terminal, /MONITOR FOR ENTRY|ENABLE ENTRY ALERTS|scanner-monitor-button/);
   assert.match(terminal, /setEntryAlert\(Boolean\(alertKey && visualAgrees/);
@@ -334,13 +469,15 @@ test("Demo automation arms explicitly and routes every order through guarded Dem
   const terminal = readFileSync(join(process.cwd(), "src/components/dashboard/terminal.tsx"), "utf8");
   const purchase = readFileSync(join(process.cwd(), "src/app/api/deriv/demo/trades/[id]/purchase/route.ts"), "utf8");
   const guard = readFileSync(join(process.cwd(), "supabase/migrations/20261205120000_demo_purchase_stop_guard.sql"), "utf8");
-  assert.match(terminal, /window\.confirm\(`Arm Demo automation/);
+  assert.match(terminal, /Arm automatic Demo trading/);
   assert.match(terminal, /trading_enabled \|\| demoRisk\.emergency_stop/);
   assert.match(terminal, /intent: "quote", signalId, direction: automationDecisionRef\.current, accountId/);
   const automaticFlow = terminal.slice(terminal.indexOf("const runAutomatedDemo"), terminal.indexOf("const toggleAutomation"));
-  assert.doesNotMatch(automaticFlow, /\/purchase/);
+  assert.match(automaticFlow, /\/purchase/);
+  assert.match(automaticFlow, /if \(!automationActiveRef\.current\)/);
+  assert.match(terminal, /openForAccount >= Math\.max\(1, demoRisk\.max_open_contracts\)/);
   assert.match(terminal, /\/api\/deriv\/demo\/trades\/\$\{demoProposal\.tradeId\}\/purchase/);
-  assert.match(terminal, /AWAITING YOUR PURCHASE CONFIRMATION/);
+  assert.match(terminal, /confirmed signals may be purchased automatically/);
   assert.match(terminal, /manualConfirmation: true/);
   assert.match(terminal, /CURRENT TAB SESSION/);
   assert.match(terminal, /if \(pageMode === "trade"\) return;[\s\S]*setAutomationActive\(false\)/);
@@ -369,9 +506,11 @@ test("central decision forces WAIT on unknown or conflicting verification and ca
   const timeframeConflict = createCentralDecision({ ...base, apiVerification: "VERIFIED", visualVerification: "NOT_SHARED", timeframeConfirmation: { status: "CONFLICT", alignedTimeframes: [300], conflictTimeframes: [900], unavailableTimeframes: [3600] } });
   assert.equal(timeframeConflict.direction, "WAIT");
   assert.equal(timeframeConflict.contractParameters, null);
-  assert.ok(timeframeConflict.rejectionReasons.some(reason => reason.includes("Higher-timeframe")));
+  assert.ok(timeframeConflict.rejectionReasons.some(reason => reason.includes("Deriv candle trends at") && reason.includes("15m")));
+  assert.ok(timeframeConflict.rejectionReasons.some(reason => reason.includes("oppose the short-term setup") && reason.includes("aligned at 5m")));
   const timeframeUnknown = createCentralDecision({ ...base, apiVerification: "VERIFIED", visualVerification: "NOT_SHARED", timeframeConfirmation: { status: "INSUFFICIENT", alignedTimeframes: [], conflictTimeframes: [], unavailableTimeframes: [300, 900, 3600] } });
   assert.equal(timeframeUnknown.direction, "WAIT");
+  assert.ok(timeframeUnknown.rejectionReasons.some(reason => reason.includes("5m, 15m, 1h")));
 });
 
 test("central system status is derived from analysis and verified Demo contract events", () => {
@@ -690,4 +829,71 @@ test("Trade monitoring repeats verified central scans and retains manual purchas
   assert.match(evaluation, /market_scans/);
   assert.match(migration, /enable row level security/i);
   assert.match(migration, /auth\.uid\(\) = user_id/i);
+});
+
+test("live dashboard avoids overlapping background evaluation and stale scan results", () => {
+  const terminal = readFileSync(join(process.cwd(), "src/components/dashboard/terminal.tsx"), "utf8");
+  const evaluate = readFileSync(join(process.cwd(), "src/app/api/analysis/evaluate/route.ts"), "utf8");
+  assert.match(terminal, /pageModeRef\.current !== "trade"/);
+  assert.match(terminal, /point\.epoch - lastBackgroundAnalysisEpochRef\.current >= 30/);
+  assert.match(terminal, /backgroundAnalysisInFlightRef\.current/);
+  assert.match(terminal, /symbol !== symbolRef\.current \|\| timeframe !== timeframeRef\.current \|\| contractDurationMinutes !== contractDurationMinutesRef\.current/);
+  assert.equal((terminal.match(/setInterval\(\(\) => void run\(\), 15_000\)/g) ?? []).length, 1, "Trade mode should have a single automatic scan timer");
+  assert.match(evaluate, /tick\.epoch > storedThroughEpoch/);
+  assert.match(evaluate, /c\.epoch > \(latestStoredCandle\.get/);
+  assert.match(evaluate, /tickRows\.length \? await admin\.from\("market_snapshots"\)\.upsert/);
+});
+
+test("workspace data sync runs every minute and catches up when the app resumes", () => {
+  const terminal = readFileSync(join(process.cwd(), "src/components/dashboard/terminal.tsx"), "utf8");
+  const tradeLayout = readFileSync(join(process.cwd(), "src/app/trade-layout.css"), "utf8");
+  const dashboardLayout = readFileSync(join(process.cwd(), "src/app/dashboard-redesign.css"), "utf8");
+  assert.match(terminal, /setInterval\(\(\) => \{ void syncWorkspace\(\); \}, 60_000\)/);
+  assert.match(terminal, /document\.addEventListener\("visibilitychange", resumeSync\)/);
+  assert.match(terminal, /window\.addEventListener\("focus", resumeSync\)/);
+  assert.match(terminal, /loadDemo\(\)[\s\S]*loadSignalHistory\(market\)[\s\S]*loadJournal\(market\)[\s\S]*flushMarketHistory\(\)/);
+  assert.match(tradeLayout, /max-width:430px/);
+  assert.match(tradeLayout, /min-width:761px\) and \(max-width:900px\)/);
+  assert.match(dashboardLayout, /min-width:761px\) and \(max-width:900px\)/);
+});
+
+test("Rise/Fall calibration uses matured non-overlapping outcomes and payout-aware EV", () => {
+  const outcomes = Array.from({ length: 40 }, (_, index) => ({
+    direction: "RISE" as const,
+    outcome: index % 4 === 0 ? "loss" as const : "win" as const,
+    evaluatedEpoch: 1_000 + index * 60,
+  }));
+  const rates = estimateEmpiricalDirectionalRates(outcomes, 1, 1_000 + 50 * 60);
+  assert.equal(rates.RISE.samples, 40);
+  assert.equal(rates.RISE.calibrated, true);
+  assert.equal(rates.RISE.wins, 30);
+  assert.equal(rates.FALL.calibrated, false);
+  const payout = evaluateFixedPayoutExpectedValue({ probabilityLowerBound: rates.RISE.lowerBound95!, stake: 1, payout: 2 });
+  assert.ok(payout);
+  assert.equal(payout.breakEvenProbability, 0.5);
+  assert.equal(payout.positive, true);
+  const tooFew = estimateEmpiricalDirectionalRates(outcomes.slice(0, 12), 1, 1_000 + 50 * 60);
+  assert.equal(tooFew.RISE.probability, null);
+  assert.equal(evaluateFixedPayoutExpectedValue({ probabilityLowerBound: 0.4, stake: 1, payout: 2 })?.positive, false);
+  const nonOverlapping = estimateEmpiricalDirectionalRates(outcomes, 5, 1_000 + 50 * 60);
+  assert.equal(nonOverlapping.RISE.samples, 8);
+  const evaluationRoute = readFileSync(join(process.cwd(), "src/app/api/deriv/demo/trades/route.ts"), "utf8");
+  const purchaseRoute = readFileSync(join(process.cwd(), "src/app/api/deriv/demo/trades/[id]/purchase/route.ts"), "utf8");
+  assert.match(evaluationRoute, /payoutAnalysis\?\.positive/);
+  assert.match(purchaseRoute, /!ev\?\.positive/);
+});
+
+test("Trade bias and entry are distinguished and reversal exits match the open contract", () => {
+  const terminal = readFileSync(join(process.cwd(), "src/components/dashboard/terminal.tsx"), "utf8");
+  const tradeList = readFileSync(join(process.cwd(), "src/app/api/deriv/demo/trades/route.ts"), "utf8");
+  const tradeStatus = readFileSync(join(process.cwd(), "src/app/api/deriv/demo/trades/[id]/route.ts"), "utf8");
+  const closeRoute = readFileSync(join(process.cwd(), "src/app/api/deriv/demo/trades/[id]/close/route.ts"), "utf8");
+  assert.match(terminal, /MARKET BIAS .* ENTRY STATUS/);
+  assert.match(terminal, /scanResult\.durationMinutes === Number\(trade\.duration_value\)/);
+  assert.match(terminal, /scanResult\.timeframe === trade\.signal_timeframe_seconds/);
+  assert.match(terminal, /scanResult\.structure\?\.setups\[oppositeDirection\]\.status === "CONFIRMED"/);
+  assert.match(terminal, /reversalScan && contract\.is_valid_to_sell === true/);
+  assert.match(tradeList, /signal_timeframe_seconds/);
+  assert.match(tradeStatus, /is_valid_to_sell: contract\.is_valid_to_sell === true/);
+  assert.match(closeRoute, /before\.is_valid_to_sell !== true/);
 });

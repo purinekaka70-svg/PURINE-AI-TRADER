@@ -1,5 +1,5 @@
-import type { Analysis, Direction } from "@/lib/analysis/engine";
-import type { ChartDrawing } from "@/lib/chart/drawings";
+import type { Analysis, Direction } from "./engine.ts";
+import type { ChartDrawing } from "../chart/drawings.ts";
 
 export type VerificationStatus = "VERIFIED" | "DISAGREEMENT" | "UNKNOWN" | "NOT_SHARED";
 export type PerformanceContext = {
@@ -20,7 +20,11 @@ export type RiskContext = {
   maxOpenContracts: number | null;
   sessionLimits: "ENFORCED_BY_DERIV_DEMO_RISK_ENGINE";
 };
-export type TimeframeConfirmation = { status: "ALIGNED" | "CONFLICT" | "INSUFFICIENT"; alignedTimeframes: number[]; conflictTimeframes: number[]; unavailableTimeframes: number[] };
+export type TimeframeConfirmation = { status: "ALIGNED" | "NEUTRAL" | "CONFLICT" | "INSUFFICIENT"; alignedTimeframes: number[]; conflictTimeframes: number[]; unavailableTimeframes: number[]; referenceDirection?: Exclude<Direction, "WAIT"> | null };
+
+function timeframeNames(values: number[]) {
+  return values.map(value => value % 3600 === 0 ? String(value / 3600) + "h" : String(value / 60) + "m").join(", ");
+}
 
 export function createCentralDecision(input: {
   analysis: Analysis;
@@ -42,12 +46,14 @@ export function createCentralDecision(input: {
     || input.visualVerification === "UNKNOWN";
   const direction: Direction = verificationBlocksDirection ? "WAIT" : input.analysis.direction;
   const reasons = [...input.analysis.rejectionReasons, ...(input.verificationReasons ?? [])];
-  if (input.timeframeConfirmation?.status === "CONFLICT") reasons.push("Higher-timeframe Deriv candles conflict with the current setup.");
-  if (input.timeframeConfirmation?.status === "INSUFFICIENT") reasons.push("There is not enough verified higher-timeframe data to confirm this setup.");
+  if (input.timeframeConfirmation?.status === "CONFLICT") reasons.push("Deriv candle trends at " + timeframeNames(input.timeframeConfirmation.conflictTimeframes) + " oppose the short-term " + (input.timeframeConfirmation.referenceDirection ?? "setup") + " bias" + (input.timeframeConfirmation.alignedTimeframes.length ? "; aligned at " + timeframeNames(input.timeframeConfirmation.alignedTimeframes) : "") + ".");
+  if (input.timeframeConfirmation?.status === "INSUFFICIENT") reasons.push(input.timeframeConfirmation.unavailableTimeframes.length
+    ? "Verified directional confirmation is unavailable at " + timeframeNames(input.timeframeConfirmation.unavailableTimeframes) + "."
+    : "There is not enough directional higher-timeframe evidence to confirm this setup.");
   if (input.apiVerification !== "VERIFIED" && !reasons.length) reasons.push("Verified Deriv API data is unavailable.");
   if (input.visualVerification === "UNKNOWN") reasons.push("Shared-screen observations are incomplete or uncertain.");
   if (input.visualVerification === "DISAGREEMENT") reasons.push("Shared-screen observations conflict with verified market context.");
-  const timeframeBlocksDirection = Boolean(input.timeframeConfirmation && input.timeframeConfirmation.status !== "ALIGNED");
+  const timeframeBlocksDirection = input.timeframeConfirmation?.status === "CONFLICT" || input.timeframeConfirmation?.status === "INSUFFICIENT";
   const finalDirection: Direction = verificationBlocksDirection || timeframeBlocksDirection ? "WAIT" : direction;
   const executionEligible = finalDirection !== "WAIT"
     && input.analysis.risk !== "high" && input.analysis.risk !== "unassessed"
@@ -85,6 +91,34 @@ export function createCentralDecision(input: {
 }
 
 export type CentralDecision = ReturnType<typeof createCentralDecision>;
+
+/**
+ * A strict entry can complete a pending short-term bias when the sole missing
+ * analysis gate was candle-structure confirmation. Other risk, data, timeframe,
+ * or visual blockers remain hard vetoes.
+ */
+export function promoteConfirmedBiasEntry(
+  decision: CentralDecision,
+  bias: Direction,
+  setup: { direction: string; status: string; reason: string } | null,
+): CentralDecision {
+  const allowedReasons = new Set(["A candle structure confirmation is missing."]);
+  const onlyCandleConfirmationPending = decision.rejectionReasons.length > 0 && decision.rejectionReasons.every(reason => allowedReasons.has(reason));
+  const verificationAllowsEntry = decision.apiVerification === "VERIFIED"
+    && decision.visualVerification !== "DISAGREEMENT" && decision.visualVerification !== "UNKNOWN";
+  const timeframeAllowsEntry = decision.timeframeConfirmation?.status === "ALIGNED" || decision.timeframeConfirmation?.status === "NEUTRAL";
+  if (bias === "WAIT" || decision.direction !== "WAIT" || !onlyCandleConfirmationPending || !verificationAllowsEntry || !timeframeAllowsEntry
+      || decision.riskAssessment.level === "high" || decision.riskAssessment.level === "unassessed"
+      || setup?.direction !== bias || setup.status !== "CONFIRMED") return decision;
+  const { executionEligible: _pendingEligibility, ...riskAssessment } = decision.riskAssessment;
+  return {
+    ...decision,
+    direction: bias,
+    riskAssessment: { ...riskAssessment, executionEligible: false },
+    rejectionReasons: [],
+    explanation: "A bounded " + bias.toLowerCase() + " entry is confirmed by the candle, momentum, entry zone, and timeframe checks. Demo execution still requires account risk approval.",
+  };
+}
 
 /** A directional scan is tradable only after its matching entry trigger confirms. */
 export function requireConfirmedEntry(decision: CentralDecision, setup: { status: string; reason: string } | null): CentralDecision {

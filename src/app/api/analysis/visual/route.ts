@@ -116,7 +116,7 @@ export async function POST(request: Request) {
     apiPrice: apiFresh ? marketData?.ticks.at(-1)?.quote ?? null : null,
     apiDirection: analysis.direction,
   });
-  const strategyVersion = "central-engine-v2";
+  const strategyVersion = "central-engine-v3-entry-confirmation";
   const [signalPerformanceResult, learningResult, riskResult, annotationResult] = await Promise.all([
     supabase.rpc("get_signal_performance", { p_market_symbol: expectedSymbol }),
     supabase.rpc("get_strategy_learning_performance", { p_market_symbol: expectedSymbol }),

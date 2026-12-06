@@ -1,4 +1,4 @@
-import { closeDerivSocket, openDerivPublicSocket, requestDerivMessage } from "@/lib/deriv/demo-ws";
+import { closeDerivSocket, openDerivPublicSocket, requestDerivMessage } from "./demo-ws.ts";
 
 export type TrustedTick = { quote: number; epoch: number };
 export type TrustedCandle = { epoch: number; open: number; high: number; low: number; close: number };

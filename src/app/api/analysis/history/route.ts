@@ -10,7 +10,7 @@ export async function GET(request: Request) {
   if (authError || !subject) return NextResponse.json({ error: "Sign in required." }, { status: 401, headers: { "Cache-Control": "private, no-store" } });
   const url = new URL(request.url);
   const symbol = url.searchParams.get("symbol");
-  let query = supabase.from("ai_signals").select("id,market_symbol,market_name,direction,evaluated_at,evaluated_epoch,entry_price,entry_observation_seq,evidence_score,confidence,confidence_kind,risk_level,supporting_evidence,rejection_reasons,invalidation_conditions,outcome,outcome_recorded_at,duration_minutes,outcome_horizon_seconds").eq("data_verified", true).order("evaluated_at", { ascending: false }).limit(50);
+  let query = supabase.from("ai_signals").select("id,market_symbol,market_name,direction,evaluated_at,evaluated_epoch,entry_price,entry_observation_seq,evidence_score,confidence,confidence_kind,risk_level,supporting_evidence,rejection_reasons,invalidation_conditions,outcome,outcome_recorded_at,duration_minutes,timeframe_seconds,outcome_horizon_seconds").eq("data_verified", true).order("evaluated_at", { ascending: false }).limit(50);
   if (symbol && /^\w{2,30}$/.test(symbol)) query = query.eq("market_symbol", symbol);
   const [historyResult, performanceResult] = await Promise.all([
     query,

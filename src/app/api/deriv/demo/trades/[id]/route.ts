@@ -80,7 +80,7 @@ async function handle(_request: Request, context: Context, allowReconcile: boole
       if (settleError) return NextResponse.json({ error: "Deriv settlement was received but could not be stored." }, { status: 503 });
     }
     const balance = record(balanceResponse.balance);
-    return NextResponse.json({ tradeId: trade.id, mode: "DEMO", monitored: true, contract: { status: contract.status, is_sold: contract.is_sold === true, is_expired: contract.is_expired === true, profit: Number.isFinite(profit) ? profit : null, current_spot: Number.isFinite(Number(contract.current_spot)) ? Number(contract.current_spot) : null, date_expiry: Number(contract.date_expiry) }, balance: balance && Number.isFinite(Number(balance.balance)) ? { amount: Number(balance.balance), currency: String(balance.currency ?? "") } : null }, { headers: { "Cache-Control": "private, no-store" } });
+    return NextResponse.json({ tradeId: trade.id, mode: "DEMO", monitored: true, contract: { status: contract.status, is_sold: contract.is_sold === true, is_expired: contract.is_expired === true, is_valid_to_sell: contract.is_valid_to_sell === true, profit: Number.isFinite(profit) ? profit : null, current_spot: Number.isFinite(Number(contract.current_spot)) ? Number(contract.current_spot) : null, date_expiry: Number(contract.date_expiry) }, balance: balance && Number.isFinite(Number(balance.balance)) ? { amount: Number(balance.balance), currency: String(balance.currency ?? "") } : null }, { headers: { "Cache-Control": "private, no-store" } });
   } catch { return NextResponse.json({ error: "Deriv Demo contract status is temporarily unavailable. The contract was not resubmitted." }, { status: 502 }); }
   finally { if (socket) closeDerivSocket(socket); }
 }

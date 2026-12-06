@@ -32,7 +32,10 @@ function validCandles(input: CandleObservation[]) {
 }
 export function analyzeMarketData(input: { ticks: TickObservation[]; candles: CandleObservation[]; historicalTicks?: TickObservation[]; config?: RuleConfig }): Analysis {
   const config = input.config ?? DEFAULT_RULE_CONFIG;
-  const ticks = input.ticks.filter(t=>Number.isFinite(t.quote)&&t.quote>0&&Number.isInteger(t.epoch)).slice(-120);
+  // Deriv normally returns chronological observations, but persisted/replayed
+  // inputs can arrive out of order. Sort before calculating windows so the
+  // latest 120 observations and momentum features are time-correct.
+  const ticks = input.ticks.filter(t=>Number.isFinite(t.quote)&&t.quote>0&&Number.isInteger(t.epoch)).sort((a,b)=>a.epoch-b.epoch).slice(-120);
   const quotes = ticks.map(t=>t.quote), returns = quotes.slice(1).map((v,i)=>(v/quotes[i]-1)*10000);
   const recent = returns.slice(-5), baseline = returns.slice(0,-5);
   const trendBps = quotes.length >= 21 ? bps(quotes.at(-21)!,quotes.at(-1)!) : null;

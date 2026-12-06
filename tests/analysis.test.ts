@@ -400,6 +400,7 @@ test("Trade scan uses verified Deriv analysis and only enables a fresh matching 
   const snapshot = readFileSync(join(process.cwd(), "src/app/api/market/snapshots/route.ts"), "utf8");
   const migration = readFileSync(join(process.cwd(), "supabase/migrations/20261206100000_time_horizon_signal_outcomes.sql"), "utf8");
   const execution = readFileSync(join(process.cwd(), "src/app/api/deriv/demo/trades/route.ts"), "utf8");
+  const purchase = readFileSync(join(process.cwd(), "src/app/api/deriv/demo/trades/[id]/purchase/route.ts"), "utf8");
   assert.match(terminal, /fetch\("\/api\/analysis\/evaluate"/);
   assert.match(terminal, /SCAN MARKET/);
   assert.match(terminal, /freshScan\.direction !== "WAIT"/);
@@ -418,7 +419,11 @@ test("Trade scan uses verified Deriv analysis and only enables a fresh matching 
   assert.match(terminal, /Automatic scans refresh every 15 seconds/);
   assert.doesNotMatch(terminal, /MONITOR FOR ENTRY|ENABLE ENTRY ALERTS|scanner-monitor-button/);
   assert.match(terminal, /setEntryAlert\(Boolean\(alertKey && visualAgrees/);
-  assert.match(terminal, /if \(result\.marketMoved\) await scanMarket\(\)/);
+  assert.match(terminal, /if \(result\.marketMoved\) \{[\s\S]*?await scanMarket\(\)/);
+  assert.match(terminal, /setDemoError\(purchase\.marketMoved \? ""/);
+  assert.match(terminal, /setDemoError\(result\.marketMoved \? ""/);
+  assert.doesNotMatch(execution + purchase, /latest verified \d+-minute scan changed before the quote|the current forecast will be refreshed; no quote was requested/i);
+  assert.match(execution + purchase, /Market conditions changed during the order check/);
   assert.match(execution, /currentDirection: authoritative\.decision\.direction/);
   assert.match(evaluate, /outcome_horizon_seconds: parsed\.data\.durationMinutes \* 60/);
   assert.match(snapshot, /laterTicks\.find\(tick => tick\.observed_at >= targetTime\)/);

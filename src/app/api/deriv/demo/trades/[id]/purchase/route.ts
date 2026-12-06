@@ -63,7 +63,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   catch { await rejectUnusedProposal("fresh_analysis_unavailable"); return NextResponse.json({ error: "Fresh authoritative Deriv analysis is unavailable. No purchase was sent; scan again before placing another order." }, { status: 502 }); }
   const currentSetup = authoritative.decision.direction === "RISE" || authoritative.decision.direction === "FALL" ? authoritative.marketScan?.setups[authoritative.decision.direction] : null;
   if (!authorizeTradeDirection({ decision: authoritative.decision.direction, requested: trade.direction, entryStatus: currentSetup?.status, fresh: signalAgeMs >= -5000 && signalAgeMs <= 45000 && Date.now() < new Date(authoritative.decision.expiresAt).getTime(), dataVerified: authoritative.decision.apiVerification === "VERIFIED" && signal.direction === trade.direction, risk: authoritative.analysis.risk })) { await rejectUnusedProposal("market_signal_changed"); return NextResponse.json({
-    error: `The latest verified ${Number(signal.duration_minutes)}-minute scan changed before purchase. Current direction: ${authoritative.decision.direction}; entry: ${currentSetup?.status ?? "not confirmed"}. No purchase was sent.`,
+    error: `Market conditions changed during the order check. Latest direction: ${authoritative.decision.direction}; entry: ${currentSetup?.status ?? "not confirmed"}. No order was sent; the scan is updating.`,
     marketMoved: true,
     currentDirection: authoritative.decision.direction,
     currentEntryStatus: currentSetup?.status ?? null,

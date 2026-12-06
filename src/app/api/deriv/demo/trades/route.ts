@@ -99,7 +99,7 @@ export async function POST(request: Request) {
   catch { return NextResponse.json({ error: "Fresh authoritative Deriv analysis is unavailable. No quote was requested." }, { status: 502 }); }
   const currentSetup = authoritative.decision.direction === "RISE" || authoritative.decision.direction === "FALL" ? authoritative.marketScan?.setups[authoritative.decision.direction] : null;
   if (!authorizeTradeDirection({ decision: authoritative.decision.direction, requested: signal.direction, entryStatus: currentSetup?.status, fresh: signalAgeMs >= -5000 && signalAgeMs <= 45000 && Date.now() < new Date(authoritative.decision.expiresAt).getTime(), dataVerified: authoritative.decision.apiVerification === "VERIFIED", risk: authoritative.analysis.risk })) return NextResponse.json({
-    error: `The latest verified ${parsed.data.durationMinutes}-minute scan changed before the quote. Current direction: ${authoritative.decision.direction}; entry: ${currentSetup?.status ?? "not confirmed"}. The current forecast will be refreshed; no quote was requested.`,
+    error: `Market conditions changed during the order check. Latest direction: ${authoritative.decision.direction}; entry: ${currentSetup?.status ?? "not confirmed"}. No order was sent; the scan is updating.`,
     marketMoved: true,
     currentDirection: authoritative.decision.direction,
     currentEntryStatus: currentSetup?.status ?? null,

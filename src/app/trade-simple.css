@@ -57,6 +57,7 @@
 .trade-signal-conflict{margin:0;padding:8px 9px;border-left:3px solid #d6b568;border-radius:3px;background:#211d13;color:#e2d4ae;font-size:10px;line-height:1.45}
 .trade-signal-card>p{margin:0;color:#b4c0bf;font-size:11px;line-height:1.4}
 .trade-signal-levels{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+.trade-candidate-plans{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}.trade-candidate-plans article{display:grid;gap:5px;min-width:0;padding:8px;border:1px solid #344149;border-radius:6px;background:#0c1216}.trade-candidate-plans article.rise{border-left:3px solid #39be91}.trade-candidate-plans article.fall{border-left:3px solid #dc766b}.trade-candidate-plans article header{display:flex;justify-content:space-between;gap:5px}.trade-candidate-plans article header b{font-size:9px;color:#e7ecea}.trade-candidate-plans article header small{color:#a5b0ae;font-size:8px}.trade-candidate-plans article p{margin:0;color:#abb7b5;font-size:9px;line-height:1.35;overflow-wrap:anywhere}
 .trade-signal-levels>span{display:grid;gap:4px;min-width:0;padding:7px 8px;border:1px solid #29353a;border-radius:5px;background:#0c1216;color:#899797;font-size:8px;font-weight:700;letter-spacing:.45px}
 .trade-signal-levels b{overflow-wrap:anywhere;color:#e2e9e8;font-size:11px;font-weight:650;letter-spacing:0;font-variant-numeric:tabular-nums}
 .trade-signal-card>details{border-top:1px solid #28343a;padding-top:7px}

@@ -37,12 +37,13 @@ function TradeSignalCard({ scan, direction, bias, setup, currentPrice, explanati
   const activeSetup = setup ?? (scan && forecast !== "WAIT" ? scan.setups[forecast] : null);
   const format = (value: number | null | undefined) => value == null ? "—" : value.toLocaleString(undefined, { maximumSignificantDigits: 8 });
   const reason = activeSetup?.reason?.split(";").at(-1)?.trim() || phase || "Waiting for a verified market scan.";
+  const showCandidatePlans = direction === "WAIT" && Boolean(scan);
   const confirmed = scan && (scan.setups.RISE.status === "CONFIRMED" ? scan.setups.RISE : scan.setups.FALL.status === "CONFIRMED" ? scan.setups.FALL : null);
   return <section className={`trade-signal-card ${timeframeConflict ? "mixed" : forecast.toLowerCase()}`} aria-live="polite">
     {timeframeConflict && <p className="trade-signal-conflict" role="status">{explanation}</p>}
     <header><div><small>AI MARKET STATUS · {duration} MIN</small><b>{forecast === "WAIT" ? "WAIT" : `${forecast} · ${direction === "WAIT" ? "WAIT" : "ENTRY CONFIRMED"}`}</b></div><span>{currentPrice == null ? "—" : format(currentPrice)}</span></header>
     {!timeframeConflict && <p>{reason}</p>}
-    {activeSetup && <div className="trade-signal-levels"><span>ENTRY ZONE<b>{format(activeSetup.entryLow)} – {format(activeSetup.entryHigh)}</b></span><span>CONFIRM<b>{format(activeSetup.confirmationPrice)}</b></span><span>STOP<b>{format(activeSetup.invalidationPrice)}</b></span><span>TARGET<b>{format(activeSetup.targetPrice)}</b></span></div>}
+    {showCandidatePlans && scan ? <div className="trade-candidate-plans">{([scan.setups.RISE, scan.setups.FALL]).map(plan => <article className={plan.direction.toLowerCase()} key={plan.direction}><header><b>{plan.direction} PLAN</b><small>{plan.status.replaceAll("_", " ")}</small></header><p>Entry {format(plan.entryLow)}–{format(plan.entryHigh)} · confirm {format(plan.confirmationPrice)}</p><p>Stop {format(plan.invalidationPrice)} · target {format(plan.targetPrice)}</p></article>)}</div> : activeSetup && <div className="trade-signal-levels"><span>ENTRY ZONE<b>{format(activeSetup.entryLow)} – {format(activeSetup.entryHigh)}</b></span><span>CONFIRM<b>{format(activeSetup.confirmationPrice)}</b></span><span>STOP<b>{format(activeSetup.invalidationPrice)}</b></span><span>TARGET<b>{format(activeSetup.targetPrice)}</b></span></div>}
     {alert && confirmed && <div className="scanner-entry-alert" role="alert"><strong>{confirmed.direction} ENTRY CONFIRMED</strong><span>{scan?.market} · {duration} min · {currency} {Number(stake).toFixed(2)}</span><div><button type="button" onClick={onReview}>PLACE TRADE</button><button type="button" onClick={onIgnore}>DISMISS</button></div></div>}
     <details><summary>Analysis details</summary>
       <p>{explanation}</p>

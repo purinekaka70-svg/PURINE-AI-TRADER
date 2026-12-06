@@ -103,10 +103,12 @@ function setup(direction: "RISE" | "FALL", input: {
   // not a mandatory retest; a strong candle against the setup still vetoes it.
   const continuationTrendReady = momentumTrendReady && !strongOpposingCandle;
   const swingLevel = level?.price ?? null;
-  const swingZoneLow = swingLevel === null ? null : direction === "RISE" ? swingLevel : swingLevel - atr * 0.2;
-  const swingZoneHigh = swingLevel === null ? null : direction === "RISE" ? swingLevel + atr * 0.2 : swingLevel;
-  const swingNear = swingZoneLow !== null && swingZoneHigh !== null && current >= swingZoneLow - atr * 0.35 && current <= swingZoneHigh + atr * 0.35;
-  const outsideSwingZone = swingZoneLow !== null && swingZoneHigh !== null && (current < swingZoneLow || current > swingZoneHigh);
+  const referencePrice = swingLevel ?? emaPrice ?? current;
+  const atrReference = swingLevel === null && !continuationTrendReady;
+  const swingZoneLow = direction === "RISE" ? referencePrice - atr * (atrReference ? 0.1 : 0) : referencePrice - atr * (atrReference ? 0.1 : 0.2);
+  const swingZoneHigh = direction === "RISE" ? referencePrice + atr * (atrReference ? 0.1 : 0.2) : referencePrice + atr * (atrReference ? 0.1 : 0.2);
+  const swingNear = swingLevel !== null && current >= swingZoneLow - atr * 0.35 && current <= swingZoneHigh + atr * 0.35;
+  const outsideSwingZone = swingLevel !== null && (current < swingZoneLow || current > swingZoneHigh);
   // Rise/Fall contracts settle on direction at expiry; a nearby swing zone is
   // useful chart context, but it must not force a retest when live continuation
   // evidence confirms an entry at the current quote.
@@ -114,10 +116,8 @@ function setup(direction: "RISE" | "FALL", input: {
   // resistance and EMA zones remain plotted context; price need not revisit
   // one before the forecast can qualify.
   const continuationEntry = continuationTrendReady;
-  if (swingLevel === null && !continuationTrendReady) return noEntry("The current data does not define a bounded swing or continuation entry.");
-  const referencePrice = swingLevel ?? emaPrice!;
-  const zoneLow = continuationEntry ? direction === "RISE" ? emaPrice! - atr * 0.12 : emaPrice! - atr * 0.06 : swingZoneLow!;
-  const zoneHigh = continuationEntry ? direction === "RISE" ? emaPrice! + atr * 0.06 : emaPrice! + atr * 0.12 : swingZoneHigh!;
+  const zoneLow = continuationEntry ? direction === "RISE" ? emaPrice! - atr * 0.12 : emaPrice! - atr * 0.06 : swingZoneLow;
+  const zoneHigh = continuationEntry ? direction === "RISE" ? emaPrice! + atr * 0.06 : emaPrice! + atr * 0.12 : swingZoneHigh;
   const confirmationPrice = continuationEntry ? emaPrice! : direction === "RISE" ? referencePrice + atr * 0.12 : referencePrice - atr * 0.12;
   const invalidationPrice = continuationEntry ? direction === "RISE" ? emaPrice! - atr * 0.45 : emaPrice! + atr * 0.45 : direction === "RISE" ? referencePrice - atr * 0.45 : referencePrice + atr * 0.45;
   const candleConfirms = direction === "RISE"
@@ -127,7 +127,7 @@ function setup(direction: "RISE" | "FALL", input: {
   const priceSign = Math.sign(analysis.momentumBps ?? 0);
   const invalidated = direction === "RISE" ? current <= invalidationPrice : current >= invalidationPrice;
   const movedAway = !continuationEntry && (direction === "RISE" ? current > zoneHigh + atr * 0.65 : current < zoneLow - atr * 0.65);
-  const near = continuationEntry ? current >= zoneLow - atr * 0.23 && current <= zoneHigh + atr * 0.23 : swingNear;
+  const near = continuationEntry ? current >= zoneLow - atr * 0.23 && current <= zoneHigh + atr * 0.23 : atrReference ? current >= zoneLow - atr * 0.35 && current <= zoneHigh + atr * 0.35 : swingNear;
   const continuationStop = current - sign * atr * 0.45;
   const continuationTargetLevel = nextTarget && (direction === "RISE" ? nextTarget.price > current : nextTarget.price < current) ? nextTarget.price : current + sign * atr * 1.5;
   const marketPriceAligned = emaPrice !== null && (direction === "RISE" ? current >= emaPrice : current <= emaPrice);
@@ -147,7 +147,7 @@ function setup(direction: "RISE" | "FALL", input: {
     !timeframeAllowsEntry ? "the selected-horizon timeframe check is not aligned" : null,
     analysis.risk === "high" || analysis.risk === "unassessed" ? "risk is " + analysis.risk : null,
   ].filter((item): item is string => item !== null);
-  const status: EntrySetup["status"] = now >= expiresAt ? "EXPIRED" : invalidated ? "INVALIDATED" : confirmed ? "CONFIRMED" : movedAway ? "RETEST_PENDING" : near && (candleConfirms || continuationConfirms) ? "CONFIRMATION_PENDING" : near ? "APPROACHING" : "POTENTIAL";
+  const status: EntrySetup["status"] = now >= expiresAt ? "EXPIRED" : invalidated ? "INVALIDATED" : confirmed ? "CONFIRMED" : atrReference ? "POTENTIAL" : movedAway ? "RETEST_PENDING" : near && (candleConfirms || continuationConfirms) ? "CONFIRMATION_PENDING" : near ? "APPROACHING" : "POTENTIAL";
   const plannedTarget = continuationEntry
     ? nextTarget && (direction === "RISE" ? nextTarget.price > confirmationPrice : nextTarget.price < confirmationPrice) ? nextTarget.price : confirmationPrice + sign * atr
     : nextTarget && (direction === "RISE" ? nextTarget.price > current : nextTarget.price < current) ? nextTarget.price : current + sign * atr;
@@ -163,11 +163,14 @@ function setup(direction: "RISE" | "FALL", input: {
   const reason = status === "CONFIRMED" ? liveContinuationEntry ? `Current-quote ${direction.toLowerCase()} forecast confirmed for the ${input.durationMinutes ?? 1}-minute contract by EMA trend, live momentum, timeframe evidence, and risk checks. Chart zones are context only.` : "Price is in the chart reference zone; candle, momentum, central decision, timeframe, and risk checks agree."
     : status === "INVALIDATED" ? "Price crossed the setup invalidation level."
       : status === "EXPIRED" ? "The selected contract horizon has elapsed; rescan before using this setup."
+        : atrReference ? `No swing level is verified for ${direction.toLowerCase()}; this bounded EMA/ATR plan is a reference only, and directional confirmation is still required.`
         : status === "APPROACHING" ? "Price is near a chart reference; candle and central confirmation are still required."
           : status === "CONFIRMATION_PENDING" ? "Entry is near the planned zone, but " + (confirmationBlockers.length ? confirmationBlockers.join("; ") : "one or more confirmation checks are still incomplete") + "."
             : continuationEntry && !near ? "The current-quote trend checks are not all satisfied: " + (confirmationBlockers.length ? confirmationBlockers.join("; ") : "wait for fresh market evidence") + ". A retest is not required."
               : movedAway ? "Price moved away from the " + direction.toLowerCase() + " swing reference. A retest is not required; current-quote checks are pending because " + (confirmationBlockers.length ? confirmationBlockers.join("; ") : "fresh directional evidence is incomplete") + "." : "Monitor the swing reference; no entry trigger is confirmed.";
-  const trigger = liveContinuationEntry
+  const trigger = atrReference
+    ? `Reference only: ${direction} zone ${zoneLow.toFixed(5)}-${zoneHigh.toFixed(5)}; require price ${direction === "RISE" ? "above" : "below"} ${confirmationPrice.toFixed(5)} plus a confirming candle.`
+    : liveContinuationEntry
     ? `Current-quote ${direction.toLowerCase()} forecast at ${current.toFixed(5)} for the selected ${input.durationMinutes ?? 1}-minute contract; chart invalidation ${continuationStop.toFixed(5)} and target reference ${continuationTargetLevel.toFixed(5)}.`
     : continuationEntry
       ? `Trend continuation entry near EMA(9) ${confirmationPrice.toFixed(5)} after a ${direction.toLowerCase()} candle and matching live momentum.`

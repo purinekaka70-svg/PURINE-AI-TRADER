@@ -291,6 +291,6 @@ export function scanMarketStructure(input: {
   ];
   const chartDirection = input.centralDirection;
   const chartDrawings = drawings.filter(drawing => /^scan-MAJOR_(SUPPORT|RESISTANCE)-/.test(drawing.id)
-    || (chartDirection === "RISE" || chartDirection === "FALL") && new RegExp(`^scan-${chartDirection}-(zone|confirmation|invalidation|target)-`).test(drawing.id));
+    || (chartDirection === "RISE" || chartDirection === "FALL") && new RegExp(`^scan-${chartDirection}-(zone|invalidation|target)-`).test(drawing.id));
   return { market: input.market, scannedAt: now, durationMinutes, currentPrice: current, timeframeSeconds: input.timeframeSeconds, forecastTimeframeSeconds: input.forecastTimeframeSeconds ?? input.timeframeSeconds, tickCount: ticks.length, candleCount: candles.length, analyzedTimeframes: input.analyzedTimeframes ?? [input.timeframeSeconds], trend, support, resistance, structure, marketStructure, momentum, approachingLevel, breakout, reversal, setups: { RISE: rise, FALL: fall }, drawings: chartDrawings, findings, expiresAt };
 }

@@ -54,9 +54,14 @@ export class ChartDrawingPrimitive implements ISeriesPrimitive<Time> {
   detached() { this.chart = null; this.series = null; this.requestUpdate = null; }
   updateAllViews() {}
   paneViews(): readonly IPrimitivePaneView[] { return [this.view]; }
-  setDrawings(drawings: ChartDrawing[]) { this.drawings = drawings; this.requestUpdate?.(); }
+  setDrawings(drawings: ChartDrawing[]) {
+    // Old versions stored scan and demo-order overlays alongside user drawings.
+    // Keep persisted annotations, but never bring generated clutter back in.
+    this.drawings = drawings.filter(drawing => !/^(?:scan-|demo-entry-|deriv-demo-)/i.test(drawing.id));
+    this.requestUpdate?.();
+  }
   setAutomaticDrawings(drawings: ChartDrawing[]) {
-    const chartEssential = /^(?:scan-MAJOR_(?:SUPPORT|RESISTANCE)-|scan-(?:RISE|FALL)-(?:zone|confirmation|invalidation|target)-|scan-entry-(?:RISE|FALL)-)/;
+    const chartEssential = /^(?:scan-MAJOR_(?:SUPPORT|RESISTANCE)-|scan-(?:RISE|FALL)-(?:zone|invalidation|target)-|scan-entry-(?:RISE|FALL)-)/;
     this.automaticDrawings = drawings.filter(drawing => chartEssential.test(drawing.id));
     this.requestUpdate?.();
   }
@@ -145,8 +150,10 @@ export class ChartDrawingPrimitive implements ISeriesPrimitive<Time> {
   private automaticLabel(id: string) {
     const level = /^scan-MAJOR_(SUPPORT|RESISTANCE)-/.exec(id);
     if (level) return level[1] === "SUPPORT" ? "SUPPORT" : "RESISTANCE";
-    const setup = /^scan-(RISE|FALL)-(zone|target)-/.exec(id);
-    if (setup) return setup[2] === "zone" ? `${setup[1]} ENTRY ZONE` : `${setup[1]} TARGET`;
+    const setup = /^scan-(RISE|FALL)-(zone|invalidation|target)-/.exec(id);
+    if (setup) return setup[2] === "zone" ? `${setup[1]} ENTRY ZONE` : setup[2] === "target" ? "TARGET" : "STOP";
+    const entry = /^scan-entry-(RISE|FALL)-/.exec(id);
+    if (entry) return `${entry[1]} ENTRY`;
     return undefined;
   }
 

@@ -2,12 +2,11 @@
 
 import { useEffect, useRef, useState } from "react";
 import { ArrowDown, ArrowUpRight, Circle, Eye, EyeOff, Expand, Lock, MousePointer2, Redo2, Ruler, Shapes, Square, Target, Trash2, Triangle, Undo2, Unlock, Minus, Palette } from "lucide-react";
-import type { CandlestickData, IChartApi, IPriceLine, ISeriesApi, SeriesMarker, Time, UTCTimestamp } from "lightweight-charts";
+import type { CandlestickData, IChartApi, IPriceLine, ISeriesApi, Time, UTCTimestamp } from "lightweight-charts";
 import { ChartDrawingPrimitive } from "@/components/dashboard/chart-drawing-primitive";
 import { DRAWING_GROUPS, DRAWING_LABELS, drawingPointCount, type ChartDrawing, type DrawingAnchor, type DrawingLineStyle, type DrawingTool } from "@/lib/chart/drawings";
 
 export type Candle = CandlestickData<Time>;
-export type ChartDemoTrade = { id: string; signal_id: string; contract_id: number | null; market_symbol: string; direction: "RISE" | "FALL"; status: string; opened_at: string | null; closed_at: string | null };
 export type CandleTimeframe = 60 | 300 | 900 | 1800 | 3600;
 
 const timeframeLabels: Record<CandleTimeframe, string> = { 60: "1m", 300: "5m", 900: "15m", 1800: "30m", 3600: "1h" };
@@ -25,13 +24,12 @@ type Props = {
   candles: Candle[];
   historyReadyKey: string;
   currentPrice: number | null;
-  demoTrades: ChartDemoTrade[];
   automaticDrawings?: ChartDrawing[];
   loading: boolean;
   error: string;
 };
 
-export function DerivCandlestickChart({ symbol, timeframe, onTimeframeChange, candles, historyReadyKey, currentPrice, demoTrades, automaticDrawings = [], loading, error }: Props) {
+export function DerivCandlestickChart({ symbol, timeframe, onTimeframeChange, candles, historyReadyKey, currentPrice, automaticDrawings = [], loading, error }: Props) {
   const [chartError, setChartError] = useState("");
   const [showEma, setShowEma] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
@@ -52,7 +50,6 @@ export function DerivCandlestickChart({ symbol, timeframe, onTimeframeChange, ca
   const appliedKeyRef = useRef("");
   const fittedKeyRef = useRef("");
   const previousRef = useRef<Candle[]>([]);
-  const markersRef = useRef<{ setMarkers: (markers: SeriesMarker<Time>[]) => void } | null>(null);
   const currentPriceLineRef = useRef<IPriceLine | null>(null);
   const drawingsRef = useRef<ChartDrawing[]>([]);
   const activeToolRef = useRef<DrawingTool | null>(null);
@@ -128,7 +125,7 @@ export function DerivCandlestickChart({ symbol, timeframe, onTimeframeChange, ca
       if (cancelled) return;
       // Remove legacy scanner overlays from saved chart state. Live AI entry
       // levels are supplied separately as one stable, signal-scoped drawing.
-      const saved = Array.isArray(result.drawings) ? result.drawings.filter(drawing => !drawing.id.startsWith("scan-")) : [];
+      const saved = Array.isArray(result.drawings) ? result.drawings.filter(drawing => !/^(?:scan-|demo-entry-|deriv-demo-)/i.test(drawing.id)) : [];
       drawingsRef.current = saved;
       setDrawings(saved);
       setDrawingsReadyKey(symbol);
@@ -155,7 +152,7 @@ export function DerivCandlestickChart({ symbol, timeframe, onTimeframeChange, ca
     let disposed = false;
     let resizeObserver: ResizeObserver | null = null;
     setChartError("");
-    void import("lightweight-charts").then(({ createChart, CandlestickSeries, LineSeries, createSeriesMarkers }) => {
+    void import("lightweight-charts").then(({ createChart, CandlestickSeries, LineSeries }) => {
       if (disposed || !hostRef.current) return;
       const host = hostRef.current;
       const chart = createChart(host, {
@@ -177,7 +174,6 @@ export function DerivCandlestickChart({ symbol, timeframe, onTimeframeChange, ca
       chartRef.current = chart;
       seriesRef.current = series;
       emaSeriesRef.current = emaSeries;
-      markersRef.current = createSeriesMarkers(series, []);
       const primitive = new ChartDrawingPrimitive();
       series.attachPrimitive(primitive);
       primitiveRef.current = primitive;
@@ -272,7 +268,7 @@ export function DerivCandlestickChart({ symbol, timeframe, onTimeframeChange, ca
         host.removeEventListener("pointerup", onPointerUp, true); host.removeEventListener("pointercancel", onPointerUp, true);
       };
     }).catch(() => { if (!disposed) setChartError("The interactive chart could not be initialized in this browser."); });
-    return () => { disposed = true; resizeObserver?.disconnect(); (hostRef.current as (HTMLDivElement & { __drawingCleanup?: () => void }) | null)?.__drawingCleanup?.(); chartRef.current?.remove(); chartRef.current = null; seriesRef.current = null; emaSeriesRef.current = null; markersRef.current = null; currentPriceLineRef.current = null; primitiveRef.current = null; previousRef.current = []; appliedKeyRef.current = ""; };
+    return () => { disposed = true; resizeObserver?.disconnect(); (hostRef.current as (HTMLDivElement & { __drawingCleanup?: () => void }) | null)?.__drawingCleanup?.(); chartRef.current?.remove(); chartRef.current = null; seriesRef.current = null; emaSeriesRef.current = null; currentPriceLineRef.current = null; primitiveRef.current = null; previousRef.current = []; appliedKeyRef.current = ""; };
   }, [timeframe]);
 
   useEffect(() => {
@@ -350,27 +346,6 @@ export function DerivCandlestickChart({ symbol, timeframe, onTimeframeChange, ca
       else currentPriceLineRef.current = series.createPriceLine({ price: currentPrice, color: "#d6b568", lineStyle: 2, lineWidth: 1, axisLabelVisible: true, title: "LIVE" });
     }
   }, [currentPrice]);
-
-  useEffect(() => {
-    const byTime = new Map<number, Candle>();
-    for (const candle of candles) byTime.set(Number(candle.time), candle);
-    const markers: SeriesMarker<Time>[] = [];
-    const marketTrades = demoTrades.filter(trade => trade.market_symbol === symbol && trade.contract_id !== null).sort((a, b) => Date.parse(b.opened_at ?? b.closed_at ?? "") - Date.parse(a.opened_at ?? a.closed_at ?? ""));
-    const visibleTrades = [...marketTrades.filter(trade => trade.status === "open").slice(0, 1), ...marketTrades.filter(trade => trade.status !== "open").slice(0, 1)];
-    for (const trade of visibleTrades) {
-      if (trade.contract_id === null) continue;
-      for (const [stamp, text, color, markerId] of [
-        ...(trade.opened_at ? [[trade.opened_at, `${trade.direction} ENTRY`, "#d6b568", `${trade.id}:entry`]] : []),
-        ...(trade.closed_at ? [[trade.closed_at, `${trade.direction} ${trade.status.toUpperCase()}`, trade.status === "won" ? "#28bd83" : trade.status === "lost" ? "#e35b5b" : "#8c98a0", `${trade.id}:settlement`]] : []),
-      ] as [string, string, string, string][]) {
-        const epoch = Math.floor(new Date(stamp).getTime() / 1000);
-        if (!Number.isFinite(epoch)) continue;
-        const candle = byTime.get(Math.floor(epoch / timeframe) * timeframe);
-        if (candle) markers.push({ id: markerId, time: candle.time, position: trade.direction === "RISE" ? "belowBar" : "aboveBar", color, shape: trade.direction === "RISE" ? "arrowUp" : "arrowDown", text } as SeriesMarker<Time>);
-      }
-    }
-    markersRef.current?.setMarkers(markers.sort((a, b) => Number(a.time) - Number(b.time)));
-  }, [candles, demoTrades, timeframe]);
 
   return <div className="candle-chart-wrap">
     <div className="candle-chart-toolbar">

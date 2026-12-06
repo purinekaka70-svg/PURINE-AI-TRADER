@@ -955,7 +955,9 @@ test("Trade monitoring repeats verified scans and submits the selected stake dir
   assert.match(terminal, /intent: "purchase"/);
   assert.doesNotMatch(terminal, /confirmDemoPurchase|CONFIRM DEMO/);
   assert.match(terminal, /entrySetup\.expiresAt > Date\.now\(\) \/ 1000/);
-  assert.match(terminal, /const chartAutomaticDrawings = \[\.\.\.\(visibleScan\?\.structure\?\.drawings \?\? \[\]\), \.\.\.currentEntryDrawing\]/);
+  assert.match(terminal, /const completedPlanDrawings = visibleScan\?\.structure\?\.drawings\.filter/);
+  assert.match(terminal, /trade\.status === "won" \|\| trade\.status === "sold"\).*Number\(trade\.profit_loss\) > 0/);
+  assert.match(terminal, /const chartAutomaticDrawings = \[\.\.\.completedPlanDrawings, \.\.\.currentEntryDrawing\]/);
   assert.match(terminal, /const visibleScan = scanResult\?\.symbol === symbol && scanResult\.timeframe === timeframe && scanResult\.structure \? scanResult : null/);
   assert.match(terminal, /forecastEntryDrawing\?\.context\.startsWith\(`\$\{symbol\}\|\$\{timeframe\}\|`\)/);
   assert.match(terminal, /automaticDrawings=\{chartAutomaticDrawings\}/);

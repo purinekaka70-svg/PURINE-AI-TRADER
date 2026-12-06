@@ -104,7 +104,7 @@ export function DashboardTerminal({ userLabel, signOutAction, derivError, derivC
   const scanInFlightRef = useRef(false);
   const [scanError, setScanError] = useState("");
   const [scanResult, setScanResult] = useState<MarketScan | null>(null);
-  const [forecastEntryDrawing, setForecastEntryDrawing] = useState<{ context: string; direction: "RISE" | "FALL"; expiresAt: number; drawing: ChartDrawing } | null>(null);
+  const [forecastEntryDrawing, setForecastEntryDrawing] = useState<{ context: string; direction: "RISE" | "FALL"; signalId: string; expiresAt: number; drawing: ChartDrawing } | null>(null);
   const forecastEntryDrawingRef = useRef<typeof forecastEntryDrawing>(null);
   const [scanPhase, setScanPhase] = useState("");
   const [entryAlert, setEntryAlert] = useState(false);
@@ -1041,7 +1041,7 @@ export function DashboardTerminal({ userLabel, signOutAction, derivError, derivC
       lineStyle: "solid",
       locked: true,
     };
-    const marker = { context, direction, expiresAt: scan.structure.expiresAt * 1000, drawing };
+    const marker = { context, direction, signalId: scan.signalId, expiresAt: scan.structure.expiresAt * 1000, drawing };
     forecastEntryDrawingRef.current = marker;
     setForecastEntryDrawing(marker);
   }, [pageMode, scanResult, symbol, timeframe, contractDurationMinutes, candles]);
@@ -1054,8 +1054,13 @@ export function DashboardTerminal({ userLabel, signOutAction, derivError, derivC
     // Chart annotations remain useful after an entry plan expires or the user
     // changes contract duration. Keep them until a scan for this chart replaces them.
     const visibleScan = scanResult?.symbol === symbol && scanResult.timeframe === timeframe && scanResult.structure ? scanResult : null;
-    const currentEntryDrawing = forecastEntryDrawing?.context.startsWith(`${symbol}|${timeframe}|`) ? [forecastEntryDrawing.drawing] : [];
-    const chartAutomaticDrawings = [...(visibleScan?.structure?.drawings ?? []), ...currentEntryDrawing];
+    const winningTradeForScan = visibleScan?.signalId ? demoTrades.find(trade => trade.signal_id === visibleScan.signalId && (trade.status === "won" || trade.status === "sold") && Number(trade.profit_loss) > 0) : undefined;
+    const currentEntryDrawing = forecastEntryDrawing?.context.startsWith(`${symbol}|${timeframe}|`) && !demoTrades.some(trade => trade.signal_id === forecastEntryDrawing.signalId && (trade.status === "won" || trade.status === "sold") && Number(trade.profit_loss) > 0) ? [forecastEntryDrawing.drawing] : [];
+    const completedPlanDrawings = visibleScan?.structure?.drawings.filter(drawing => {
+      const planDirection = /^scan-(RISE|FALL)-(zone|confirmation|invalidation|target)-/.exec(drawing.id)?.[1];
+      return !(winningTradeForScan && planDirection === winningTradeForScan.direction);
+    }) ?? [];
+    const chartAutomaticDrawings = [...completedPlanDrawings, ...currentEntryDrawing];
     const timeRemaining = (trade: DemoTrade, snapshot?: DemoContractSnapshot) => {
       const durationMs = Number(trade.duration_value) * (trade.duration_unit === "s" ? 1000 : 60_000);
       const startMs = Date.parse(trade.opened_at ?? trade.created_at);

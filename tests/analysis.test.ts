@@ -68,8 +68,11 @@ test("quote and purchase APIs use one direction gate and the UI has WAIT purchas
   const quote = readFileSync(join(process.cwd(), "src/app/api/deriv/demo/trades/route.ts"), "utf8");
   const purchase = readFileSync(join(process.cwd(), "src/app/api/deriv/demo/trades/[id]/purchase/route.ts"), "utf8");
   assert.match(terminal, /const tradeDecision = .*freshScan\?\.direction/);
-  assert.match(terminal, /disabled={!tradingReady \|\| tradeDecision !== "RISE"}/);
-  assert.match(terminal, /disabled={!tradingReady \|\| tradeDecision !== "FALL"}/);
+  assert.match(terminal, /disabled=\{demoBusy\} onClick=\{\(\) => requestDemoQuote\("RISE"\)\}/);
+  assert.match(terminal, /disabled=\{demoBusy\} onClick=\{\(\) => requestDemoQuote\("FALL"\)\}/);
+  assert.match(terminal, /if \(blockReason\) \{ setDemoError\(blockReason\); return; \}/);
+  assert.match(terminal, /A quote does not change your balance/);
+  assert.match(terminal, /loadAccount\(demoProposal\.accountId\)/);
   assert.match(terminal, /WAIT — NO TRADE/);
   assert.match(terminal, /dashboardDecision = latestDashboardSignal\?\.direction \?\? "WAIT"/);
   assert.match(quote, /authorizeTradeDirection\(/);

@@ -391,8 +391,9 @@ test("Deriv orders are explicitly Demo-only and use a validated proposal ID", ()
   assert.match(purchase, /begin_deriv_demo_purchase/);
   assert.match(purchase, /buy: trade\.proposal_id, price: Number\(trade\.ask_price\)/);
   assert.match(rejectProposal, /status = 'rejected'[\s\S]*?status = 'proposal_ready'[\s\S]*?contract_id is null/i);
-  assert.match(execution, /openDerivPublicSocket\(\)/);
-  assert.match(execution, /ticks_history: signal\.market_symbol/);
+  assert.match(execution, /const ticks = authoritative\.data\.ticks/);
+  assert.match(execution, /authoritative\.data\.candlesByTimeframe\[60\]/);
+  assert.doesNotMatch(execution, /openDerivPublicSocket|contracts_for/);
   assert.match(recovery, /statement: 1, action_type: "buy"/);
   assert.match(recovery, /matching\.length !== 1/);
   assert.match(transport, /pathname !== "\/trading\/v1\/options\/ws\/demo"/);

@@ -7,7 +7,7 @@ import { DERIV_TOKEN_COOKIE, openDerivToken } from "@/lib/deriv/token-cookie";
 import { parseVerifiedDerivAccounts } from "@/lib/deriv/accounts";
 import { fetchAuthoritativeDerivDecision } from "@/lib/analysis/authoritative-market";
 import { authorizeTradeDirection } from "@/lib/analysis/trade-authorization";
-import { closeDerivSocket, DerivRequestError, openDerivDemoSocket, openDerivPublicSocket, requestDerivMessage } from "@/lib/deriv/demo-ws";
+import { closeDerivSocket, DerivRequestError, openDerivDemoSocket, requestDerivMessage } from "@/lib/deriv/demo-ws";
 import { centralSystemStatus } from "@/lib/analysis/system-status";
 import { readSafeJson } from "@/lib/http/safe-json";
 import { estimateEmpiricalDirectionalRates, evaluateFixedPayoutExpectedValue } from "@/lib/analysis/rise-fall-calibration";
@@ -87,18 +87,28 @@ export async function POST(request: Request) {
   if (!signal.data_verified || signal.outcome || !["RISE", "FALL"].includes(signal.direction) || ["high", "unassessed"].includes(signal.risk_level) || signalAgeMs < -5000 || signalAgeMs > 45000) return NextResponse.json({ error: "Only a fresh, server-verified, unresolved, non-high-risk RISE/FALL signal can be executed." }, { status: 422 });
   if (signal.direction !== parsed.data.direction) return NextResponse.json({ error: "Requested direction does not match the authoritative signal." }, { status: 422 });
   const admin = createAdminClient();
-  const { data: calibrationRows, error: calibrationError } = await admin.from("ai_signals")
-    .select("direction,outcome,evaluated_epoch").eq("user_id", userId).eq("market_symbol", signal.market_symbol)
-    .eq("timeframe_seconds", Number(signal.timeframe_seconds)).eq("duration_minutes", Number(signal.duration_minutes))
-    .eq("strategy_version", signal.strategy_version).eq("data_verified", true).in("outcome", ["win", "loss"])
-    .lt("evaluated_epoch", Number(signal.evaluated_epoch)).order("evaluated_epoch", { ascending: false }).limit(1000);
+  // These checks are independent read-only requests. Run them concurrently so
+  // a confirmed click does not wait through several sequential network trips.
+  const [calibrationResult, authoritativeResult, accountsResult, riskResult] = await Promise.all([
+    admin.from("ai_signals").select("direction,outcome,evaluated_epoch").eq("user_id", userId).eq("market_symbol", signal.market_symbol)
+      .eq("timeframe_seconds", Number(signal.timeframe_seconds)).eq("duration_minutes", Number(signal.duration_minutes))
+      .eq("strategy_version", signal.strategy_version).eq("data_verified", true).in("outcome", ["win", "loss"])
+      .lt("evaluated_epoch", Number(signal.evaluated_epoch)).order("evaluated_epoch", { ascending: false }).limit(1000),
+    fetchAuthoritativeDerivDecision(signal.market_symbol, Number(signal.timeframe_seconds ?? 60), Number(signal.duration_minutes ?? parsed.data.durationMinutes))
+      .then(authoritative => ({ authoritative, error: null as unknown }))
+      .catch(error => ({ authoritative: null, error })),
+    fetch("https://api.derivws.com/trading/v1/options/accounts", { headers: { authorization: `Bearer ${auth.token}`, accept: "application/json" }, cache: "no-store", signal: AbortSignal.timeout(12000) })
+      .then(response => ({ response, error: null as unknown }))
+      .catch(error => ({ response: null, error })),
+    supabase.from("deriv_demo_risk_settings").select("max_stake").eq("user_id", userId).maybeSingle(),
+  ]);
+  const { data: calibrationRows, error: calibrationError } = calibrationResult;
   if (calibrationError) return NextResponse.json({ error: "Historical outcome calibration is unavailable. No quote was requested." }, { status: 503 });
   const empiricalRates = estimateEmpiricalDirectionalRates((calibrationRows ?? []).map(row => ({ direction: row.direction as "RISE" | "FALL" | "WAIT", outcome: row.outcome as "win" | "loss" | "neutral" | null, evaluatedEpoch: Number(row.evaluated_epoch) })), Number(signal.duration_minutes), Number(signal.evaluated_epoch));
   const signalDirection = signal.direction as "RISE" | "FALL";
   const historicalRate = empiricalRates[signalDirection];
-  let authoritative;
-  try { authoritative = await fetchAuthoritativeDerivDecision(signal.market_symbol, Number(signal.timeframe_seconds ?? 60), Number(signal.duration_minutes ?? parsed.data.durationMinutes)); }
-  catch { return NextResponse.json({ error: "Fresh authoritative Deriv analysis is unavailable. No quote was requested." }, { status: 502 }); }
+  const authoritative = authoritativeResult.authoritative;
+  if (!authoritative) return NextResponse.json({ error: "Fresh authoritative Deriv analysis is unavailable. No quote was requested." }, { status: 502 });
   const currentSetup = authoritative.decision.direction === "RISE" || authoritative.decision.direction === "FALL" ? authoritative.marketScan?.setups[authoritative.decision.direction] : null;
   if (!authorizeTradeDirection({ decision: authoritative.decision.direction, requested: signal.direction, entryStatus: currentSetup?.status, fresh: signalAgeMs >= -5000 && signalAgeMs <= 45000 && Date.now() < new Date(authoritative.decision.expiresAt).getTime(), dataVerified: authoritative.decision.apiVerification === "VERIFIED", risk: authoritative.analysis.risk })) return NextResponse.json({
     error: `Market conditions changed during the order check. Latest direction: ${authoritative.decision.direction}; entry: ${currentSetup?.status ?? "not confirmed"}. No order was sent; the scan is updating.`,
@@ -109,7 +119,8 @@ export async function POST(request: Request) {
     evaluatedAt: authoritative.decision.evaluatedAt,
   }, { status: 409, headers: { "Cache-Control": "private, no-store" } });
 
-  const accountsResponse = await fetch("https://api.derivws.com/trading/v1/options/accounts", { headers: { authorization: `Bearer ${auth.token}`, accept: "application/json" }, cache: "no-store", signal: AbortSignal.timeout(12000) });
+  const accountsResponse = accountsResult.response;
+  if (!accountsResponse) return NextResponse.json({ error: "Deriv account verification is unavailable. No order was sent." }, { status: 502 });
   if (!accountsResponse.ok) return NextResponse.json({ error: "Deriv account verification failed. No order was sent." }, { status: 502 });
   const accounts = parseVerifiedDerivAccounts(await accountsResponse.json());
   const account = accounts.find(row => row.account_id === parsed.data.accountId);
@@ -117,8 +128,7 @@ export async function POST(request: Request) {
   if (!account || !isDemo) return NextResponse.json({ error: "Selected account is not verified as Demo. No order was sent." }, { status: 403 });
   if (!account.currency) return NextResponse.json({ error: "Deriv did not verify the Demo account currency." }, { status: 422 });
 
-  const { data: riskSettings, error: riskSettingsError } = await supabase.from("deriv_demo_risk_settings")
-    .select("max_stake").eq("user_id", userId).maybeSingle();
+  const { data: riskSettings, error: riskSettingsError } = riskResult;
   if (riskSettingsError) return NextResponse.json({ error: "Could not verify your Demo stake limit. No order was sent." }, { status: 503 });
   const maxStake = Number(riskSettings?.max_stake ?? 2);
   if (!Number.isFinite(maxStake) || requestedStake > maxStake) return NextResponse.json({
@@ -128,29 +138,11 @@ export async function POST(request: Request) {
   }, { status: 422 });
 
   if (Date.now() - new Date(signal.evaluated_at).getTime() > 45000) return NextResponse.json({ error: "Signal is stale. No Demo order was sent." }, { status: 422 });
-  let marketSocket: WebSocket | null = null;
-  let ticks: { quote: number; epoch: number }[];
-  let candles: { epoch: number; open: number; high: number; low: number; close: number }[];
-  try {
-    marketSocket = await openDerivPublicSocket();
-    const [historyResponse, candleResponse] = await Promise.all([
-      requestDerivMessage(marketSocket, { ticks_history: signal.market_symbol, count: 120, end: "latest", style: "ticks" }, "history"),
-      requestDerivMessage(marketSocket, { ticks_history: signal.market_symbol, count: 500, end: "latest", granularity: 60, style: "candles" }, "candles"),
-    ]);
-    const history = object(historyResponse.history);
-    const prices = Array.isArray(history?.prices) ? history.prices : [];
-    const times = Array.isArray(history?.times) ? history.times : [];
-    const candleRows = Array.isArray(candleResponse.candles) ? candleResponse.candles : [];
-    ticks = prices.flatMap((quote, index) => Number.isFinite(Number(quote)) && Number.isInteger(Number(times[index])) ? [{ quote: Number(quote), epoch: Number(times[index]) }] : []).sort((a, b) => a.epoch - b.epoch);
-    candles = candleRows.flatMap(value => {
-      const candle = object(value);
-      if (!candle) return [];
-      const item = { epoch: Number(candle.epoch), open: Number(candle.open), high: Number(candle.high), low: Number(candle.low), close: Number(candle.close) };
-      return Number.isInteger(item.epoch) && [item.open, item.high, item.low, item.close].every(Number.isFinite) ? [item] : [];
-    }).sort((a, b) => a.epoch - b.epoch);
-  } catch {
-    return NextResponse.json({ error: "Deriv live market data could not be verified. No Demo order was sent." }, { status: 502 });
-  } finally { if (marketSocket) closeDerivSocket(marketSocket); }
+  // The authoritative check already fetched canonical live ticks and all
+  // required OHLC windows. Reuse that verified response instead of opening a
+  // second public socket and fetching the same ticks and 1m candles again.
+  const ticks = authoritative.data.ticks;
+  const candles = authoritative.data.candlesByTimeframe[60] ?? [];
   if (ticks.length < 40 || candles.length < 30) return NextResponse.json({ error: "Deriv did not provide enough current ticks and one-minute candles. No Demo order was sent." }, { status: 422 });
   const latestTick = ticks.at(-1)!;
   const now = Math.floor(Date.now() / 1000);
@@ -164,12 +156,8 @@ export async function POST(request: Request) {
   let buyAttempted = false;
   try {
     socket = await openDerivDemoSocket(auth.token, account.account_id);
-    const availability = await requestDerivMessage(socket, { contracts_for: signal.market_symbol }, "contracts_for");
-    const contractData = object(availability.contracts_for);
-    const offeredContracts = Array.isArray(contractData?.available) ? contractData.available : [];
-    const supported = offeredContracts.some(item => object(item)?.contract_type === contractType);
-    if (!supported) return NextResponse.json({ error: `Deriv does not currently offer ${contractType} for this symbol on the selected Demo account.` }, { status: 422 });
-
+    // A fresh proposal validates symbol, duration, currency, and contract type
+    // directly. Avoid an additional availability round-trip before proposing.
     const proposalMessage = await requestDerivMessage(socket, {
       proposal: 1, amount: requestedStake, basis: "stake", contract_type: contractType, currency: account.currency,
       duration: parsed.data.durationMinutes, duration_unit: "m", underlying_symbol: signal.market_symbol,
@@ -224,6 +212,9 @@ export async function POST(request: Request) {
     }
     return NextResponse.json({ tradeId, contractId, status: "open", mode: "DEMO", direction: analysis.direction, contractType, stake: buyPrice, payout: Number.isFinite(confirmedPayout) ? confirmedPayout : payout, currency: account.currency, durationMinutes: parsed.data.durationMinutes, calibration: { calibrated: historicalRate.calibrated, samples: historicalRate.samples }, payoutAnalysis: { observedWinRate: historicalRate.probability, conservativeWinRate: historicalRate.lowerBound95, samples: historicalRate.samples, breakEvenProbability: payoutAnalysis?.breakEvenProbability ?? null, expectedValue: payoutAnalysis?.expectedValue ?? null }, systemStatus: centralSystemStatus("MONITORING_CONTRACT", { market: signal.market_symbol, detail: `Deriv confirmed Demo contract ${contractId}; monitoring is active.` }) }, { status: 201, headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {
+    if (error instanceof DerivRequestError && error.requestType !== "buy") {
+      return NextResponse.json({ error: `Deriv rejected the ${error.requestType} request (${error.code})${error.providerMessage ? `: ${error.providerMessage}` : "."}`, code: error.code, ...(tradeId ? { tradeId } : {}) }, { status: 422 });
+    }
     if (tradeId) {
       const admin = createAdminClient();
       if (error instanceof DerivRequestError && error.requestType === "buy") {

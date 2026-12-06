@@ -112,8 +112,14 @@ function setup(direction: "RISE" | "FALL", input: {
   const invalidated = direction === "RISE" ? current <= invalidationPrice : current >= invalidationPrice;
   const movedAway = !continuationEntry && (direction === "RISE" ? current > zoneHigh + atr * 0.65 : current < zoneLow - atr * 0.65);
   const near = continuationEntry ? current >= zoneLow - atr * 0.23 && current <= zoneHigh + atr * 0.23 : swingNear;
+  const continuationStop = current - sign * atr * 0.45;
+  const continuationTargetLevel = nextTarget && (direction === "RISE" ? nextTarget.price > current : nextTarget.price < current) ? nextTarget.price : current + sign * atr * 1.5;
+  const continuationRewardRisk = (sign * (continuationTargetLevel - current)) / Math.max(atr * 0.45, atr * 0.01);
+  const liveContinuationEntry = continuationEntry && !near && continuationTrendReady && !invalidated
+    && priceConfirms && priceSign === sign && timeframeAllowsEntry
+    && Math.abs(current - (emaPrice ?? current)) <= atr * 0.8 && continuationRewardRisk >= 1.5;
   const confirmed = continuationEntry
-    ? continuationTrendReady && !invalidated && near && priceConfirms && priceSign === sign
+    ? liveContinuationEntry || continuationTrendReady && !invalidated && near && priceConfirms && priceSign === sign
     : !invalidated && !movedAway && near && priceConfirms && (candleConfirms || continuationConfirms)
       && priceSign === sign && centralDirection === direction && timeframeAllowsEntry && analysis.risk !== "high" && analysis.risk !== "unassessed";
   const confirmationBlockers = [
@@ -125,25 +131,30 @@ function setup(direction: "RISE" | "FALL", input: {
     analysis.risk === "high" || analysis.risk === "unassessed" ? "risk is " + analysis.risk : null,
   ].filter((item): item is string => item !== null);
   const status: EntrySetup["status"] = now >= expiresAt ? "EXPIRED" : invalidated ? "INVALIDATED" : confirmed ? "CONFIRMED" : movedAway ? "RETEST_PENDING" : near && (candleConfirms || continuationConfirms) ? "CONFIRMATION_PENDING" : near ? "APPROACHING" : "POTENTIAL";
-  const target = continuationEntry
+  const plannedTarget = continuationEntry
     ? nextTarget && (direction === "RISE" ? nextTarget.price > confirmationPrice : nextTarget.price < confirmationPrice) ? nextTarget.price : confirmationPrice + sign * atr
     : nextTarget && (direction === "RISE" ? nextTarget.price > current : nextTarget.price < current) ? nextTarget.price : current + sign * atr;
-  const rewardDistance = direction === "RISE" ? target - confirmationPrice : confirmationPrice - target;
-  const riskDistance = Math.abs(confirmationPrice - invalidationPrice);
+  const target = liveContinuationEntry ? continuationTargetLevel : plannedTarget;
+  const effectiveEntry = liveContinuationEntry ? current : confirmationPrice;
+  const effectiveStop = liveContinuationEntry ? continuationStop : invalidationPrice;
+  const rewardDistance = sign * (target - effectiveEntry);
+  const riskDistance = Math.abs(effectiveEntry - effectiveStop);
   const riskReward = rewardDistance > 0 ? rewardDistance / Math.max(riskDistance, atr * 0.01) : null;
-  const currentRewardDistance = direction === "RISE" ? target - current : current - target;
-  const currentRiskDistance = Math.abs(current - invalidationPrice);
+  const currentRewardDistance = sign * (target - current);
+  const currentRiskDistance = Math.abs(current - effectiveStop);
   const currentRiskReward = currentRewardDistance > 0 && currentRiskDistance > 0 ? currentRewardDistance / Math.max(currentRiskDistance, atr * 0.01) : null;
   const currentRewardText = currentRiskReward === null ? "no remaining target distance" : currentRiskReward.toFixed(2) + ":1 remaining underlying-price reward/risk";
-  const reason = status === "CONFIRMED" ? "Price is in the planned zone; a confirming reversal or trend-continuation candle, momentum, central decision, and higher-timeframe check agree."
+  const reason = status === "CONFIRMED" ? liveContinuationEntry ? `Live momentum continuation confirms at the current price outside the pullback zone; candle, EMA trend, tick momentum, timeframe evidence, and ${currentRiskReward?.toFixed(2)}:1 remaining price reward/risk agree.` : "Price is in the planned zone; a confirming reversal or trend-continuation candle, momentum, central decision, and higher-timeframe check agree."
     : status === "INVALIDATED" ? "Price crossed the setup invalidation level."
       : status === "EXPIRED" ? "The selected contract horizon has elapsed; rescan before using this setup."
         : status === "APPROACHING" ? "Price is approaching the level; candle and central confirmation are still required."
           : status === "CONFIRMATION_PENDING" ? "Entry is near the planned zone, but " + (confirmationBlockers.length ? confirmationBlockers.join("; ") : "one or more confirmation checks are still incomplete") + "."
-            : continuationEntry && !near ? "Trend and momentum align, but price is outside the EMA entry zone. At the current quote there is " + currentRewardText + "; wait for a pullback into the bounded zone before considering entry."
+            : continuationEntry && !near ? "Price is outside the EMA pullback zone and no valid momentum continuation entry is confirmed. At the current quote there is " + currentRewardText + "; wait for fresh evidence or a better-priced setup."
               : movedAway ? "Price moved away from the " + direction.toLowerCase() + " swing zone. At the current quote there is " + currentRewardText + "; wait for a retest and do not chase this setup." : "Monitor the swing level; no entry trigger is confirmed.";
-  const trigger = continuationEntry
-    ? `Trend continuation entry near EMA(9) ${confirmationPrice.toFixed(5)} after a ${direction.toLowerCase()} candle and matching live momentum.`
+  const trigger = liveContinuationEntry
+    ? `Live ${direction.toLowerCase()} continuation at ${current.toFixed(5)}; entry is bounded to the current quote, stop ${continuationStop.toFixed(5)}, target ${continuationTargetLevel.toFixed(5)}, and remaining price reward/risk is ${currentRiskReward?.toFixed(2)}:1.`
+    : continuationEntry
+      ? `Trend continuation entry near EMA(9) ${confirmationPrice.toFixed(5)} after a ${direction.toLowerCase()} candle and matching live momentum.`
     : `Entry only on a ${direction.toLowerCase()} retest of ${referencePrice.toFixed(5)} with price ${direction === "RISE" ? "above" : "below"} ${confirmationPrice.toFixed(5)} and a confirming candle.`;
   const evidence: string[] = [];
   const emaAligned = analysis.emaFast !== null && analysis.emaSlow !== null && (direction === "RISE" ? analysis.emaFast > analysis.emaSlow : analysis.emaFast < analysis.emaSlow);
@@ -160,7 +171,7 @@ function setup(direction: "RISE" | "FALL", input: {
     + (((direction === "RISE" && marketStructure.break.startsWith("BULLISH")) || (direction === "FALL" && marketStructure.break.startsWith("BEARISH"))) ? 15 : 0)
     + (((direction === "RISE" && marketStructure.sweep === "SELL_SIDE") || (direction === "FALL" && marketStructure.sweep === "BUY_SIDE")) ? 10 : 0)
     + (hasZoneConfluence ? 10 : 0) + (candleDirectional ? 5 : 0) + (riskReward !== null && riskReward >= 1.5 ? 10 : 0));
-  return { direction, status, entryLow: zoneLow, entryHigh: zoneHigh, confirmationPrice, invalidationPrice, targetPrice: target, trigger, reason, expiresAt, qualityScore, riskReward, currentRiskReward, evidence };
+  return { direction, status, entryLow: liveContinuationEntry ? current - atr * 0.03 : zoneLow, entryHigh: liveContinuationEntry ? current + atr * 0.03 : zoneHigh, confirmationPrice: liveContinuationEntry ? current : confirmationPrice, invalidationPrice: effectiveStop, targetPrice: target, trigger, reason, expiresAt, qualityScore, riskReward, currentRiskReward, evidence };
 }
 
 export function scanMarketStructure(input: {

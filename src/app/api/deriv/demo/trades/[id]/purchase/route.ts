@@ -5,7 +5,7 @@ import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { DERIV_TOKEN_COOKIE, openDerivToken } from "@/lib/deriv/token-cookie";
 import { parseVerifiedDerivAccounts } from "@/lib/deriv/accounts";
-import { closeDerivSocket, openDerivDemoSocket, requestDerivMessage } from "@/lib/deriv/demo-ws";
+import { closeDerivSocket, DerivRequestError, openDerivDemoSocket, requestDerivMessage } from "@/lib/deriv/demo-ws";
 import { centralSystemStatus } from "@/lib/analysis/system-status";
 import { fetchAuthoritativeDerivDecision } from "@/lib/analysis/authoritative-market";
 import { authorizeTradeDirection } from "@/lib/analysis/trade-authorization";
@@ -96,8 +96,11 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     }
     return NextResponse.json({ tradeId: trade.id, contractId, status: "open", mode: "DEMO", stake: buyPrice, payout: Number.isFinite(payout) ? payout : Number(trade.offered_payout), currency: trade.currency, calibration: { calibrated: rate.calibrated, samples: rate.samples }, systemStatus: centralSystemStatus("MONITORING_CONTRACT", { market: trade.market_symbol, detail: rate.calibrated ? `Deriv confirmed contract ${contractId}; calibrated payout checks passed and monitoring is active.` : `Deriv confirmed Demo contract ${contractId}; historical probability is uncalibrated and monitoring is active.` }) }, { status: 201, headers: { "Cache-Control": "private, no-store" } });
   } catch (err) {
-    const definiteRejection = err instanceof Error && /^buy:[A-Za-z0-9_]+$/.test(err.message);
-    await admin.rpc("mark_deriv_demo_purchase_state", { p_trade_id: trade.id, p_status: definiteRejection ? "rejected" : "purchase_unknown", p_error_code: definiteRejection ? `deriv_${err.message.slice(4)}` : "buy_response_uncertain", p_response: definiteRejection ? { rejected: true, code: err.message.slice(4) } : {} });
-    return NextResponse.json({ error: definiteRejection ? "Deriv rejected the Demo purchase." : "Deriv purchase response is uncertain. Retry is blocked; reconcile the Demo statement first.", retryBlocked: !definiteRejection }, { status: definiteRejection ? 422 : 503 });
+    const rejection = err instanceof DerivRequestError && err.requestType === "buy" ? err : null;
+    const definiteRejection = Boolean(rejection) || err instanceof Error && /^buy:[A-Za-z0-9_]+$/.test(err.message);
+    const rejectionCode = (rejection?.code ?? (err instanceof Error ? err.message.slice(4) : "DerivError")).replace(/[^A-Za-z0-9_]/g, "").slice(0, 64) || "DerivError";
+    const rejectionMessage = rejection?.providerMessage.replace(/[\r\n\t]+/g, " ").replace(/\s{2,}/g, " ").trim().slice(0, 240);
+    await admin.rpc("mark_deriv_demo_purchase_state", { p_trade_id: trade.id, p_status: definiteRejection ? "rejected" : "purchase_unknown", p_error_code: definiteRejection ? `deriv_${rejectionCode}` : "buy_response_uncertain", p_response: definiteRejection ? { rejected: true, code: rejectionCode, message: rejectionMessage || null } : {} });
+    return NextResponse.json({ error: definiteRejection ? `Deriv rejected the Demo purchase (${rejectionCode})${rejectionMessage ? `: ${rejectionMessage}` : "."}` : "Deriv purchase response is uncertain. Retry is blocked; reconcile the Demo statement first.", retryBlocked: !definiteRejection }, { status: definiteRejection ? 422 : 503 });
   } finally { if (socket) closeDerivSocket(socket); }
 }

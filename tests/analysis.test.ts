@@ -359,6 +359,8 @@ test("Deriv orders are explicitly Demo-only and use a validated proposal ID", ()
   assert.match(recovery, /statement: 1, action_type: "buy"/);
   assert.match(recovery, /matching\.length !== 1/);
   assert.match(transport, /pathname !== "\/trading\/v1\/options\/ws\/demo"/);
+  assert.match(transport, /new DerivRequestError\(expectedType/);
+  assert.match(purchase, /rejection\?\.providerMessage/);
   assert.doesNotMatch(transport, /\/trading\/v1\/options\/ws\/real/);
 });
 
@@ -398,8 +400,10 @@ test("Trade scan uses verified Deriv analysis and only enables a fresh matching 
   assert.match(terminal, /fetch\("\/api\/analysis\/evaluate"/);
   assert.match(terminal, /SCAN MARKET/);
   assert.match(terminal, /freshScan\.direction !== "WAIT"/);
+  assert.match(terminal, /activeEntryDrawing/);
   assert.match(terminal, /const forecastDirection = freshScan\?\.direction/);
-  assert.match(terminal, /is \$\{distance\.toFixed\(2\)\} points \$\{side\} the \$\{plan\}/);
+  assert.match(terminal, /entryZoneExplanation/);
+  assert.match(terminal, /shortTermBias/);
   assert.match(terminal, /stake is not submitted/);
   assert.match(terminal, /AI ENTRY STATUS/);
   assert.doesNotMatch(terminal, /WAIT: no order can be requested\. Rescan after the next market movement/);
@@ -407,7 +411,7 @@ test("Trade scan uses verified Deriv analysis and only enables a fresh matching 
   assert.match(terminal, /executeDemo\(freshScan\.signalId, freshScan\.direction/);
   assert.match(terminal, /useState\(5\)/);
   assert.match(terminal, /\[1, 2, 5, 10, 15\]\.map\(value/);
-  assert.match(terminal, /Auto scans every 15 seconds/);
+  assert.match(terminal, /Automatic scans refresh every 15 seconds/);
   assert.doesNotMatch(terminal, /MONITOR FOR ENTRY|ENABLE ENTRY ALERTS|scanner-monitor-button/);
   assert.match(terminal, /setEntryAlert\(Boolean\(alertKey && visualAgrees/);
   assert.match(terminal, /if \(result\.marketMoved\) await scanMarket\(\)/);
@@ -665,7 +669,7 @@ test("market scanner derives price levels and chart coordinates from verified ca
   assert.ok(["POTENTIAL", "APPROACHING", "CONFIRMATION_PENDING", "RETEST_PENDING", "WAIT", "EXPIRED", "INVALIDATED"].includes(scan.setups.RISE.status));
   assert.ok(scan.findings.some(item => item.includes("support")));
   assert.match(terminal, /scanner-forecast/);
-  assert.match(terminal, /Analysis details/);
+  assert.match(terminal, /AI MARKET REPORT/);
   assert.doesNotMatch(terminal, /scanner-stages/);
 });
 
@@ -704,6 +708,31 @@ test("market scanner confirms bounded continuation entries when trend alignment 
   assert.ok((scan.setups.RISE.qualityScore ?? 0) > 0);
   assert.ok((scan.setups.RISE.riskReward ?? 0) > 0);
   assert.ok(scan.findings.some(item => item.includes("uncalibrated confluence score")));
+});
+
+test("market scanner can confirm a current-price continuation without waiting for the EMA retest zone", () => {
+  const candles: CandleObservation[] = [];
+  let price = 100;
+  for (let i = 0; i < 50; i++) {
+    const open = price;
+    price += 0.06;
+    candles.push({ epoch: 1_700_000_000 + i * 60, open, high: price + 0.005, low: open - 0.005, close: price });
+  }
+  const ticks: TickObservation[] = Array.from({ length: 60 }, (_, i) => ({ quote: 102.5 + i * 0.01, epoch: 1_700_000_000 + i }));
+  const raw = analyzeMarketData({ ticks, candles });
+  const atr = raw.atr ?? 0.1;
+  const current = ticks.at(-1)!.quote;
+  const analysis = { ...raw, direction: "RISE" as const, risk: "low" as const, emaFast: current - atr * 0.4, emaSlow: current - atr * 0.6, momentumBps: 0.1 };
+  const scan = scanMarketStructure({ market: "R_100", timeframeSeconds: 60, durationMinutes: 5, ticks, candles, analysis, centralDirection: "RISE", timeframeAligned: true, now: ticks.at(-1)!.epoch });
+  assert.ok(scan);
+  const setup = scan.setups.RISE;
+  assert.equal(setup.status, "CONFIRMED");
+  assert.ok(setup.entryLow !== null && setup.entryLow <= current);
+  assert.ok(setup.entryHigh !== null && setup.entryHigh >= current);
+  assert.ok(setup.invalidationPrice !== null && setup.invalidationPrice < current);
+  assert.ok(setup.targetPrice !== null && setup.targetPrice > current);
+  assert.ok((setup.currentRiskReward ?? 0) >= 1.5);
+  assert.match(setup.trigger, /Live rise continuation at/);
 });
 
 test("market structure identifies price imbalance and liquidity sweeps without inventing volume", () => {

@@ -1,5 +1,12 @@
 type DerivMessage = Record<string, unknown> & { req_id?: number; error?: { code?: string; message?: string } };
 
+export class DerivRequestError extends Error {
+  constructor(readonly requestType: string, readonly code: string, readonly providerMessage: string) {
+    super(`${requestType}:${code}`);
+    this.name = "DerivRequestError";
+  }
+}
+
 /** Opens Deriv's documented public market-data endpoint without account credentials. */
 export async function openDerivPublicSocket(): Promise<WebSocket> {
   if (typeof WebSocket === "undefined") throw new Error("This server runtime does not support WebSocket. Use Node.js 22 or later.");
@@ -49,7 +56,7 @@ export function requestDerivMessage(socket: WebSocket, request: Record<string, u
       try { message = JSON.parse(String(event.data)) as DerivMessage; } catch { return; }
       if (message.req_id !== reqId) return;
       cleanup();
-      if (message.error) reject(new Error(`${expectedType}:${String(message.error.code ?? "DerivError")}`));
+      if (message.error) reject(new DerivRequestError(expectedType, String(message.error.code ?? "DerivError"), typeof message.error.message === "string" ? message.error.message : ""));
       else if (message.msg_type !== expectedType) reject(new Error(`Deriv returned an unexpected response to ${expectedType}.`));
       else resolve(message);
     };

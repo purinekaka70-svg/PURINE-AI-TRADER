@@ -561,11 +561,12 @@ export function DashboardTerminal({ userLabel, signOutAction, derivError, derivC
     setAutomationStatus("VALIDATING SIGNAL · DEMO");
     try {
       const quoteResponse = await fetch("/api/deriv/demo/trades", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ intent: "quote", signalId, direction: automationDecisionRef.current, accountId, stake: Number(demoStake), durationMinutes: contractDurationMinutesRef.current, executionMode: "AUTOMATION" }) });
-      const quote = await quoteResponse.json() as { error?: string; tradeId?: string; direction?: "RISE" | "FALL"; contractType?: "CALL" | "PUT"; stake?: number; payout?: number; currency?: string; durationMinutes?: number; marketMoved?: boolean };
+      const quote = await quoteResponse.json() as { error?: string; code?: string; tradeId?: string; direction?: "RISE" | "FALL"; contractType?: "CALL" | "PUT"; stake?: number; payout?: number; currency?: string; durationMinutes?: number; marketMoved?: boolean };
       if (!quoteResponse.ok || !quote.tradeId || !quote.direction || !quote.contractType || !quote.stake || !quote.payout || !quote.currency || !quote.durationMinutes) {
-        setDemoError(quote.marketMoved ? "" : quote.error ?? "Automation did not receive a complete Deriv proposal.");
-        setAutomationStatus(quote.marketMoved ? "PAUSED · MARKET UPDATED · REVIEW NEW SCAN" : "WAITING · NO VALID PROPOSAL");
-        if (quote.marketMoved) await scanMarket();
+        const refreshForNewSignal = quote.marketMoved || quote.code === "signal_already_executed";
+        setDemoError(refreshForNewSignal ? "" : quote.error ?? "Automation did not receive a complete Deriv proposal.");
+        setAutomationStatus(refreshForNewSignal ? "PAUSED · MARKET UPDATED · REVIEW NEW SCAN" : "WAITING · NO VALID PROPOSAL");
+        if (refreshForNewSignal) await scanMarket();
         await loadDemo();
         return;
       }
@@ -628,11 +629,12 @@ export function DashboardTerminal({ userLabel, signOutAction, derivError, derivC
     setSystemStatus({ state: "RISK_VALIDATION", updatedAt: new Date().toISOString(), market: requestedSymbol, detail: "Verifying Demo account, fresh signal, stake limits, and Deriv quote." });
     try {
       const response = await fetch("/api/deriv/demo/trades", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ intent: "quote", signalId, direction, accountId: demoAccount.account_id, stake: requestedStake, durationMinutes: requestedDuration, executionMode: "MANUAL" }) });
-      const result = await response.json() as { error?: string; tradeId?: string; direction?: "RISE" | "FALL"; contractType?: "CALL" | "PUT"; stake?: number; payout?: number; currency?: string; durationMinutes?: number; systemStatus?: CentralSystemStatus; marketMoved?: boolean; currentDirection?: "RISE" | "FALL"; contractId?: number; calibration?: { calibrated: boolean; samples: number } };
+      const result = await response.json() as { error?: string; code?: string; tradeId?: string; direction?: "RISE" | "FALL"; contractType?: "CALL" | "PUT"; stake?: number; payout?: number; currency?: string; durationMinutes?: number; systemStatus?: CentralSystemStatus; marketMoved?: boolean; currentDirection?: "RISE" | "FALL"; contractId?: number; calibration?: { calibrated: boolean; samples: number } };
       if (!response.ok) {
-        setDemoError(result.marketMoved ? "" : result.error ?? "Demo order was rejected.");
-        if (result.marketMoved) {
-          setSystemStatus({ state: "ANALYZING", updatedAt: new Date().toISOString(), market: requestedSymbol, detail: "Market changed during the order check; refreshing the selected-duration forecast." });
+        const refreshForNewSignal = result.marketMoved || result.code === "signal_already_executed";
+        setDemoError(refreshForNewSignal ? "" : result.error ?? "Demo order was rejected.");
+        if (refreshForNewSignal) {
+          setSystemStatus({ state: "ANALYZING", updatedAt: new Date().toISOString(), market: requestedSymbol, detail: "Refreshing verified market data for a new eligible signal." });
           await scanMarket();
         }
         await loadDemo();

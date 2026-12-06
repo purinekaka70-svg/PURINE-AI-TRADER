@@ -419,9 +419,12 @@ test("Trade scan uses verified Deriv analysis and only enables a fresh matching 
   assert.match(terminal, /Automatic scans refresh every 15 seconds/);
   assert.doesNotMatch(terminal, /MONITOR FOR ENTRY|ENABLE ENTRY ALERTS|scanner-monitor-button/);
   assert.match(terminal, /setEntryAlert\(Boolean\(alertKey && visualAgrees/);
-  assert.match(terminal, /if \(result\.marketMoved\) \{[\s\S]*?await scanMarket\(\)/);
+  assert.match(terminal, /if \(refreshForNewSignal\) \{[\s\S]*?await scanMarket\(\)/);
   assert.match(terminal, /setDemoError\(purchase\.marketMoved \? ""/);
   assert.match(terminal, /setDemoError\(result\.marketMoved \? ""/);
+  assert.match(terminal, /result\.code === "signal_already_executed"/);
+  assert.match(terminal, /Refreshing verified market data for a new eligible signal/);
+  assert.doesNotMatch(execution, /This signal already has an execution record\. It will not be purchased again\./);
   assert.doesNotMatch(execution + purchase, /latest verified \d+-minute scan changed before the quote|the current forecast will be refreshed; no quote was requested/i);
   assert.match(execution + purchase, /Market conditions changed during the order check/);
   assert.match(execution, /currentDirection: authoritative\.decision\.direction/);

@@ -92,7 +92,7 @@ test("a market update may change WAIT to a direction only after its entry confir
   }
 });
 
-test("quote and purchase APIs use one direction gate and the UI has WAIT purchase guards", () => {
+test("one-click Demo orders validate direction and buy the fresh proposal in one request", () => {
   const terminal = readFileSync(join(process.cwd(), "src/components/dashboard/terminal.tsx"), "utf8");
   const quote = readFileSync(join(process.cwd(), "src/app/api/deriv/demo/trades/route.ts"), "utf8");
   const purchase = readFileSync(join(process.cwd(), "src/app/api/deriv/demo/trades/[id]/purchase/route.ts"), "utf8");
@@ -100,8 +100,9 @@ test("quote and purchase APIs use one direction gate and the UI has WAIT purchas
   assert.match(terminal, /disabled=\{demoBusy \|\| !canRequestScannedTrade \|\| freshScan\?\.direction !== "RISE"\}[^>]*onClick=\{\(\) => requestDemoQuote\("RISE"\)\}/);
   assert.match(terminal, /disabled=\{demoBusy \|\| !canRequestScannedTrade \|\| freshScan\?\.direction !== "FALL"\}[^>]*onClick=\{\(\) => requestDemoQuote\("FALL"\)\}/);
   assert.match(terminal, /if \(blockReason\) \{ setDemoError\(blockReason\); return; \}/);
-  assert.match(terminal, /This quote is not a trade and has not changed your balance/);
-  assert.match(terminal, /loadAccount\(demoProposal\.accountId\)/);
+  assert.match(terminal, /intent: "purchase", signalId, direction, accountId/);
+  assert.match(terminal, /Deriv confirmed Demo contract #\$\{result\.contractId\}/);
+  assert.doesNotMatch(terminal, /CONFIRM DEMO|manualConfirmation: true/);
   assert.match(terminal, /WAIT — NO TRADE/);
   assert.match(terminal, /dashboardDecision = latestDashboardSignal\?\.direction \?\? "WAIT"/);
   assert.match(quote, /authorizeTradeDirection\(/);
@@ -379,13 +380,15 @@ test("Deriv orders are explicitly Demo-only and use a validated proposal ID", ()
   const rejectProposal = readFileSync(join(process.cwd(), "supabase/migrations/20261206210000_reject_unsubmitted_demo_proposals.sql"), "utf8");
   assert.match(execution, /openDerivDemoSocket\(auth\.token, account\.account_id\)/);
   assert.match(execution, /account_type\?\.toLowerCase\(\) === "demo"/);
-  assert.match(execution, /intent: z\.literal\("quote"\)/);
+  assert.match(execution, /intent: z\.literal\("purchase"\)/);
   assert.match(execution, /mark_deriv_demo_proposal_ready/);
-  assert.doesNotMatch(execution, /requestDerivMessage\(socket, \{ buy:/);
+  assert.match(execution, /requestDerivMessage\(socket, \{ buy: proposalId, price: askPrice \}, "buy"\)/);
+  assert.ok(execution.indexOf("proposal: 1") < execution.indexOf("requestDerivMessage(socket, { buy: proposalId"));
+  assert.match(execution, /begin_deriv_demo_purchase_guarded/);
+  assert.match(execution, /retryBlocked: true/);
+  assert.match(execution, /DerivRequestError/);
   assert.match(purchase, /begin_deriv_demo_purchase/);
   assert.match(purchase, /buy: trade\.proposal_id, price: Number\(trade\.ask_price\)/);
-  assert.match(purchase, /trade\.status !== "proposal_ready"/);
-  assert.match(purchase, /reject_deriv_demo_proposal/);
   assert.match(rejectProposal, /status = 'rejected'[\s\S]*?status = 'proposal_ready'[\s\S]*?contract_id is null/i);
   assert.match(execution, /openDerivPublicSocket\(\)/);
   assert.match(execution, /ticks_history: signal\.market_symbol/);
@@ -453,8 +456,8 @@ test("Trade scan uses verified Deriv analysis and only enables a fresh matching 
   assert.doesNotMatch(terminal, /MONITOR FOR ENTRY|ENABLE ENTRY ALERTS|scanner-monitor-button/);
   assert.match(terminal, /setEntryAlert\(Boolean\(alertKey && visualAgrees/);
   assert.match(terminal, /if \(refreshForNewSignal\) \{[\s\S]*?await scanMarket\(\)/);
-  assert.match(terminal, /setDemoError\(purchase\.marketMoved \? ""/);
-  assert.match(terminal, /setDemoError\(result\.marketMoved \? ""/);
+  assert.match(terminal, /setDemoError\(refreshForNewSignal \? ""/);
+  assert.match(terminal, /setDemoError\(refreshForNewSignal \? ""/);
   assert.match(terminal, /result\.code === "signal_already_executed"/);
   assert.match(terminal, /Refreshing verified market data for a new eligible signal/);
   assert.doesNotMatch(execution, /This signal already has an execution record\. It will not be purchased again\./);
@@ -520,14 +523,14 @@ test("Demo automation arms explicitly and routes every order through guarded Dem
   const guard = readFileSync(join(process.cwd(), "supabase/migrations/20261205120000_demo_purchase_stop_guard.sql"), "utf8");
   assert.match(terminal, /Arm automatic Demo trading/);
   assert.match(terminal, /trading_enabled \|\| demoRisk\.emergency_stop/);
-  assert.match(terminal, /intent: "quote", signalId, direction: automationDecisionRef\.current, accountId/);
+  assert.match(terminal, /intent: "purchase", signalId, direction: automationDecisionRef\.current, accountId/);
   const automaticFlow = terminal.slice(terminal.indexOf("const runAutomatedDemo"), terminal.indexOf("const toggleAutomation"));
-  assert.match(automaticFlow, /\/purchase/);
-  assert.match(automaticFlow, /if \(!automationActiveRef\.current\)/);
+  assert.match(automaticFlow, /purchase\.contractId/);
+  assert.match(automaticFlow, /if \(!automationActiveRef\.current/);
   assert.match(terminal, /openForAccount >= Math\.max\(1, demoRisk\.max_open_contracts\)/);
-  assert.match(terminal, /\/api\/deriv\/demo\/trades\/\$\{demoProposal\.tradeId\}\/purchase/);
+  assert.doesNotMatch(automaticFlow, /\/purchase/);
   assert.match(terminal, /confirmed signals may be purchased automatically/);
-  assert.match(terminal, /manualConfirmation: true/);
+  assert.doesNotMatch(terminal, /manualConfirmation: true/);
   assert.match(terminal, /CURRENT TAB SESSION/);
   assert.match(terminal, /if \(pageMode === "trade"\) return;[\s\S]*setAutomationActive\(false\)/);
   assert.match(purchase, /begin_deriv_demo_purchase_guarded/);
@@ -906,7 +909,7 @@ test("scanner outcome learning uses only observations after the scan timestamp",
   assert.equal(evaluateSetupOutcome(setup, [{ epoch: 100, quote: 104 }, { epoch: 110, quote: 103 }], 100), null);
 });
 
-test("Trade monitoring repeats verified central scans and retains manual purchase confirmation", () => {
+test("Trade monitoring repeats verified scans and submits the selected stake directly", () => {
   const terminal = readFileSync(join(process.cwd(), "src/components/dashboard/terminal.tsx"), "utf8");
   const evaluation = readFileSync(join(process.cwd(), "src/app/api/analysis/evaluate/route.ts"), "utf8");
   const migration = readFileSync(join(process.cwd(), "supabase/migrations/20261206180000_market_scanner.sql"), "utf8");
@@ -915,7 +918,8 @@ test("Trade monitoring repeats verified central scans and retains manual purchas
   assert.match(terminal, /scanInFlightRef\.current/);
   assert.doesNotMatch(terminal, /MONITOR FOR ENTRY|ENABLE ENTRY ALERTS|scanner-monitor-button/);
   assert.match(terminal, /REVIEW ENTRY/);
-  assert.match(terminal, /confirmDemoPurchase\(\)/);
+  assert.match(terminal, /intent: "purchase"/);
+  assert.doesNotMatch(terminal, /confirmDemoPurchase|CONFIRM DEMO/);
   assert.match(evaluation, /fetchDerivMultiTimeframeData/);
   assert.match(evaluation, /scanMarketStructure/);
   assert.match(evaluation, /market_scans/);

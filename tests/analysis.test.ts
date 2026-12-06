@@ -169,8 +169,9 @@ test("stored longer-horizon disagreement is context instead of a short-term veto
     { quote: 120, epoch: currentEpoch - 86401 },
     { quote: 110, epoch: currentEpoch },
   ] });
-  assert.equal(result.direction, "WAIT");
+  assert.equal(result.direction, "RISE", result.explanation);
   assert.ok(result.evidence.some(reason => reason.includes("Stored one-day change") && reason.includes("longer-horizon context")));
+  assert.ok(result.evidence.some(reason => reason.includes("RSI") && reason.includes("bounded continuation entry")));
   assert.ok(!result.rejectionReasons.some(reason => reason.includes("one-day price movement conflicts")));
 });
 
@@ -537,6 +538,61 @@ test("market scanner confirms bounded continuation entries when trend alignment 
   assert.equal(scan.setups.RISE.status, "CONFIRMED");
   assert.match(scan.setups.RISE.trigger, /Trend continuation entry near EMA/);
   assert.equal(scan.setups.RISE.expiresAt - scan.scannedAt, 300);
+});
+
+test("end-to-end verified trend inputs produce bounded RISE and FALL entries without RSI-only WAIT vetoes", () => {
+  for (const sign of [1, -1] as const) {
+    const candlesByTimeframe: Record<number, CandleObservation[]> = {};
+    for (const timeframe of [60, 300, 900, 3600]) {
+      const candles: CandleObservation[] = [];
+      let price = 100;
+      for (let index = 0; index < 80; index++) {
+        const open = price;
+        price += sign * 0.05;
+        candles.push({ epoch: 1_700_000_000 + index * timeframe, open, high: Math.max(open, price) + 0.01, low: Math.min(open, price) - 0.01, close: price });
+      }
+      candlesByTimeframe[timeframe] = candles;
+    }
+
+    const primaryCandles = candlesByTimeframe[60];
+    const lastCandle = primaryCandles.at(-1)!;
+    const preliminaryTicks = Array.from({ length: 120 }, (_, index) => ({ quote: lastCandle.close - sign * 0.15 + index / 119 * sign * 0.15, epoch: lastCandle.epoch - 119 + index }));
+    const preliminary = analyzeMarketData({ ticks: preliminaryTicks, candles: primaryCandles });
+    assert.ok(preliminary.emaFast !== null);
+    const ticks = Array.from({ length: 120 }, (_, index) => ({ quote: preliminary.emaFast! - sign * 0.015 + index / 119 * sign * 0.015, epoch: lastCandle.epoch - 119 + index }));
+    const timeframeRows = Object.entries(candlesByTimeframe).map(([timeframeSeconds, candles]) => ({ timeframeSeconds: Number(timeframeSeconds), analysis: analyzeMarketData({ ticks, candles }) }));
+    const analysis = timeframeRows.find(row => row.timeframeSeconds === 60)!.analysis;
+    const relevantRows = timeframeRows.filter(row => row.timeframeSeconds !== 60 && row.timeframeSeconds <= 900);
+    const timeframeTrends = relevantRows.flatMap(row => {
+      const item = row.analysis;
+      if (item.emaFast === null || item.emaSlow === null || item.ema50 === null || item.macd === null || item.macdSignal === null) return [];
+      const rising = item.emaFast > item.emaSlow && item.emaSlow > item.ema50 && item.macd > item.macdSignal;
+      const falling = item.emaFast < item.emaSlow && item.emaSlow < item.ema50 && item.macd < item.macdSignal;
+      return rising || falling ? [{ timeframeSeconds: row.timeframeSeconds, direction: rising ? "RISE" as const : "FALL" as const }] : [];
+    });
+    const alignedTimeframes = timeframeTrends.filter(item => item.direction === analysis.direction).map(item => item.timeframeSeconds);
+    const conflictTimeframes = timeframeTrends.filter(item => item.direction !== analysis.direction).map(item => item.timeframeSeconds);
+    const unavailableTimeframes = relevantRows.map(item => item.timeframeSeconds).filter(value => !timeframeTrends.some(item => item.timeframeSeconds === value));
+    const timeframeConfirmation = { status: analysis.direction === "WAIT" || conflictTimeframes.length > alignedTimeframes.length ? conflictTimeframes.length > alignedTimeframes.length ? "CONFLICT" as const : "INSUFFICIENT" as const : alignedTimeframes.length >= Math.ceil(timeframeTrends.length / 2) ? "ALIGNED" as const : "INSUFFICIENT" as const, alignedTimeframes, conflictTimeframes, unavailableTimeframes };
+    const direction = sign > 0 ? "RISE" : "FALL";
+    assert.equal(analysis.direction, direction, `sustained ${direction} pressure should not be suppressed by RSI ${analysis.rsi14}`);
+    assert.equal(timeframeConfirmation.status, "ALIGNED");
+
+    const decision = createCentralDecision({
+      analysis, market: "R_100", timeframeSeconds: 60, evaluatedAt: new Date(lastCandle.epoch * 1000).toISOString(),
+      expiresAt: new Date((lastCandle.epoch + 45) * 1000).toISOString(), apiVerification: "VERIFIED", visualVerification: "NOT_SHARED",
+      timeframeConfirmation,
+      performance: { availability: "UNKNOWN", resolvedDirectionalSignals: 0, correctDirectionalSignals: 0, directionalHitRate: null, confidenceCalibrationAvailable: false },
+      risk: { level: analysis.risk, tradingEnabled: true, emergencyStop: false, maxStake: 2, dailyLossLimit: 20, maxOpenContracts: 1, sessionLimits: "ENFORCED_BY_DERIV_DEMO_RISK_ENGINE" },
+    });
+    const marketScan = scanMarketStructure({ market: "R_100", timeframeSeconds: 60, durationMinutes: 5, ticks, candles: primaryCandles, analysis, centralDirection: decision.direction, timeframeAligned: timeframeConfirmation.status === "ALIGNED", now: ticks.at(-1)!.epoch });
+    assert.ok(marketScan);
+    const setup = marketScan.setups[direction];
+    assert.equal(setup.status, "CONFIRMED");
+    assert.ok(setup.entryLow !== null && setup.entryHigh !== null && setup.invalidationPrice !== null && setup.targetPrice !== null);
+    assert.equal(requireConfirmedEntry(decision, setup).direction, direction);
+    assert.equal(authorizeTradeDirection({ decision: direction, requested: direction, entryStatus: setup.status, fresh: true, dataVerified: true, risk: analysis.risk }), true);
+  }
 });
 
 test("scanner outcome learning uses only observations after the scan timestamp", () => {

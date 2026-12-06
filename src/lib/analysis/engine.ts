@@ -99,16 +99,16 @@ export function analyzeMarketData(input: { ticks: TickObservation[]; candles: Ca
   else if(coreSigns.some(value=>value!==directionSign))evidence.push(`Two of three short-term signals favor ${directionSign>0?"RISE":"FALL"}; one is mixed, so entry confirmation is still required.`);
   if(historicalHourBps!==null&&Math.sign(historicalHourBps)!==directionSign)evidence.push("One-hour movement opposes the short-term bias; treated as context for this contract horizon.");
   if(historicalDayBps!==null&&Math.sign(historicalDayBps)!==directionSign)evidence.push("One-day movement opposes the short-term bias; treated as context for this contract horizon.");
-  if(rsi14!==null&&((directionSign>0&&rsi14>=75)||(directionSign<0&&rsi14<=25)))reasons.push("RSI is in an extreme zone against a fresh entry.");
+  if(rsi14!==null&&((directionSign>0&&rsi14>=75)||(directionSign<0&&rsi14<=25)))evidence.push(`RSI ${rsi14.toFixed(1)} is extended; wait for the bounded continuation entry rather than chasing price.`);
   if(falseBreakout)reasons.push("A breakout attempt was rejected by the latest candle; wait for confirmation.");
   if(ema50!==null&&emaSlow!==null&&emaFast!==null&&Math.sign(emaSlow-ema50)!==Math.sign(emaFast-emaSlow))evidence.push("Short and long candle averages disagree; the long average is context, not an automatic veto.");
   if(macd!==null&&macdSignal!==null&&Math.sign(macd-macdSignal)!==directionSign)evidence.push("MACD disagrees with the short-term bias; require price and candle confirmation.");
   if(bollingerPosition!==null&&((directionSign>0&&bollingerPosition>0.98)||(directionSign<0&&bollingerPosition<0.02)))evidence.push("Price is extended beyond the outer Bollinger band; monitor for a pullback.");
   if(!reasons.length&&ticks.length>=40&&candles.length>=30&&aligned){
-    if(directionSign>0&&(structure==="higher-high breakout"||structure==="higher highs and higher lows")&&rsi14!==null&&rsi14<75) evidence.push("Trend and candle structure agree on upward pressure.");
-    else if(directionSign<0&&(structure==="lower-low breakdown"||structure==="lower highs and lower lows")&&rsi14!==null&&rsi14>25) evidence.push("Trend and candle structure agree on downward pressure.");
-    else if (directionSign > 0 && rsi14 !== null && rsi14 < 75 && emaFast! > emaSlow! && closes.at(-1)! >= emaFast! && momentumBps! > 0 && candlePattern.startsWith("bullish")) evidence.push("Tick momentum, candle averages, and the latest bullish candle confirm upward continuation.");
-    else if (directionSign < 0 && rsi14 !== null && rsi14 > 25 && emaFast! < emaSlow! && closes.at(-1)! <= emaFast! && momentumBps! < 0 && candlePattern.startsWith("bearish")) evidence.push("Tick momentum, candle averages, and the latest bearish candle confirm downward continuation.");
+    if(directionSign>0&&(structure==="higher-high breakout"||structure==="higher highs and higher lows")) evidence.push("Trend and candle structure agree on upward pressure.");
+    else if(directionSign<0&&(structure==="lower-low breakdown"||structure==="lower highs and lower lows")) evidence.push("Trend and candle structure agree on downward pressure.");
+    else if (directionSign > 0 && emaFast! > emaSlow! && closes.at(-1)! >= emaFast! && momentumBps! > 0 && candlePattern.startsWith("bullish")) evidence.push("Tick momentum, candle averages, and the latest bullish candle confirm upward continuation.");
+    else if (directionSign < 0 && emaFast! < emaSlow! && closes.at(-1)! <= emaFast! && momentumBps! < 0 && candlePattern.startsWith("bearish")) evidence.push("Tick momentum, candle averages, and the latest bearish candle confirm downward continuation.");
     else reasons.push("A candle structure confirmation is missing.");
   }
   if(reasons.length)rejectionReasons.push(...reasons);

@@ -82,15 +82,15 @@ function setup(direction: "RISE" | "FALL", input: {
   const continuationConfirms = candleDirectional && emaPrice !== null && analysis.emaSlow !== null
     && (direction === "RISE" ? emaPrice > analysis.emaSlow : emaPrice < analysis.emaSlow)
     && Math.sign(analysis.momentumBps ?? 0) === sign;
-  const continuationReady = continuationConfirms && centralDirection === direction && timeframeAligned
+  const continuationTrendReady = continuationConfirms && centralDirection === direction && timeframeAligned
     && analysis.risk !== "high" && analysis.risk !== "unassessed"
-    && emaPrice !== null && Math.abs(current - emaPrice) <= atr * 0.35;
+    && emaPrice !== null;
   const swingLevel = level?.price ?? null;
   const swingZoneLow = swingLevel === null ? null : direction === "RISE" ? swingLevel : swingLevel - atr * 0.2;
   const swingZoneHigh = swingLevel === null ? null : direction === "RISE" ? swingLevel + atr * 0.2 : swingLevel;
   const swingNear = swingZoneLow !== null && swingZoneHigh !== null && current >= swingZoneLow - atr * 0.35 && current <= swingZoneHigh + atr * 0.35;
-  const continuationEntry = continuationReady && !swingNear;
-  if (swingLevel === null && !continuationReady) return { direction, status: "WAIT", entryLow: null, entryHigh: null, confirmationPrice: null, invalidationPrice: null, targetPrice: null, trigger: "Wait for a verified swing level or aligned trend continuation.", reason: "The current data does not define a bounded swing or continuation entry.", expiresAt };
+  const continuationEntry = continuationTrendReady && !swingNear;
+  if (swingLevel === null && !continuationTrendReady) return { direction, status: "WAIT", entryLow: null, entryHigh: null, confirmationPrice: null, invalidationPrice: null, targetPrice: null, trigger: "Wait for a verified swing level or aligned trend continuation.", reason: "The current data does not define a bounded swing or continuation entry.", expiresAt };
   const referencePrice = swingLevel ?? emaPrice!;
   const zoneLow = continuationEntry ? direction === "RISE" ? emaPrice! - atr * 0.12 : emaPrice! - atr * 0.06 : swingZoneLow!;
   const zoneHigh = continuationEntry ? direction === "RISE" ? emaPrice! + atr * 0.06 : emaPrice! + atr * 0.12 : swingZoneHigh!;
@@ -105,7 +105,7 @@ function setup(direction: "RISE" | "FALL", input: {
   const movedAway = !continuationEntry && (direction === "RISE" ? current > zoneHigh + atr * 0.65 : current < zoneLow - atr * 0.65);
   const near = continuationEntry ? current >= zoneLow - atr * 0.23 && current <= zoneHigh + atr * 0.23 : swingNear;
   const confirmed = continuationEntry
-    ? continuationReady && !invalidated && near && priceConfirms && priceSign === sign
+    ? continuationTrendReady && !invalidated && near && priceConfirms && priceSign === sign
     : !invalidated && !movedAway && near && priceConfirms && (candleConfirms || continuationConfirms)
       && priceSign === sign && centralDirection === direction && timeframeAligned && analysis.risk !== "high" && analysis.risk !== "unassessed";
   const status: EntrySetup["status"] = now >= expiresAt ? "EXPIRED" : invalidated ? "INVALIDATED" : confirmed ? "CONFIRMED" : near && (candleConfirms || continuationConfirms) ? "CONFIRMATION_PENDING" : near ? "APPROACHING" : "POTENTIAL";
@@ -114,8 +114,11 @@ function setup(direction: "RISE" | "FALL", input: {
       : status === "EXPIRED" ? "The selected contract horizon has elapsed; rescan before using this setup."
         : status === "APPROACHING" ? "Price is approaching the level; candle and central confirmation are still required."
           : status === "CONFIRMATION_PENDING" ? "A reversal or continuation candle is visible, but central and timeframe confirmation are incomplete."
-          : movedAway ? `Price moved away from the ${direction.toLowerCase()} swing zone. Keep this plan open for a retest; do not chase the current price.` : "Monitor the swing level; no entry trigger is confirmed.";
-  const target = nextTarget && (direction === "RISE" ? nextTarget.price > current : nextTarget.price < current) ? nextTarget.price : direction === "RISE" ? current + atr : current - atr;
+          : continuationEntry && !near ? `Trend and momentum align. Wait for a pullback to the EMA entry zone; do not chase current price.`
+            : movedAway ? `Price moved away from the ${direction.toLowerCase()} swing zone. Keep this plan open for a retest; do not chase this setup.` : "Monitor the swing level; no entry trigger is confirmed.";
+  const target = continuationEntry
+    ? nextTarget && (direction === "RISE" ? nextTarget.price > confirmationPrice : nextTarget.price < confirmationPrice) ? nextTarget.price : confirmationPrice + sign * atr
+    : nextTarget && (direction === "RISE" ? nextTarget.price > current : nextTarget.price < current) ? nextTarget.price : current + sign * atr;
   const trigger = continuationEntry
     ? `Trend continuation entry near EMA(9) ${confirmationPrice.toFixed(5)} after a ${direction.toLowerCase()} candle and matching live momentum.`
     : `Entry only on a ${direction.toLowerCase()} retest of ${referencePrice.toFixed(5)} with price ${direction === "RISE" ? "above" : "below"} ${confirmationPrice.toFixed(5)} and a confirming candle.`;
@@ -194,11 +197,11 @@ export function scanMarketStructure(input: {
   for (const [direction, candidate] of [["RISE", rise], ["FALL", fall]] as const) {
     if (candidate.entryLow === null || candidate.entryHigh === null) continue;
     const level = direction === "RISE" ? topSupport : topResistance;
-    if (!level) continue;
-    drawings.push({ id: `scan-${direction}-zone-${level.epoch}`, tool: "entry_zone", anchors: [{ epoch: candles[Math.max(0, candles.length - 25)].epoch, price: candidate.entryLow }, { epoch: now, price: candidate.entryHigh }], color: direction === "RISE" ? "#38c99a" : "#ef817b", width: 1, lineStyle: "dotted", locked: true });
-    if (candidate.invalidationPrice !== null) drawings.push({ id: `scan-${direction}-invalidation-${level.epoch}`, tool: "horizontal_line", anchors: [{ epoch: now, price: candidate.invalidationPrice }], color: "#e66a71", width: 1, lineStyle: "dashed", locked: true });
-    if (candidate.confirmationPrice !== null) drawings.push({ id: `scan-${direction}-confirmation-${level.epoch}`, tool: "horizontal_line", anchors: [{ epoch: now, price: candidate.confirmationPrice }], color: direction === "RISE" ? "#2bbf91" : "#e58a70", width: 2, lineStyle: "solid", locked: true });
-    if (candidate.targetPrice !== null) drawings.push({ id: `scan-${direction}-target-${level.epoch}`, tool: "target_level", anchors: [{ epoch: now, price: candidate.targetPrice }], color: "#e0bd68", width: 1, lineStyle: "dashed", locked: true });
+    const setupKey = level?.epoch ?? now;
+    drawings.push({ id: `scan-${direction}-zone-${setupKey}`, tool: "entry_zone", anchors: [{ epoch: candles[Math.max(0, candles.length - 25)].epoch, price: candidate.entryLow }, { epoch: now, price: candidate.entryHigh }], color: direction === "RISE" ? "#38c99a" : "#ef817b", width: 1, lineStyle: "dotted", locked: true });
+    if (candidate.invalidationPrice !== null) drawings.push({ id: `scan-${direction}-invalidation-${setupKey}`, tool: "horizontal_line", anchors: [{ epoch: now, price: candidate.invalidationPrice }], color: "#e66a71", width: 1, lineStyle: "dashed", locked: true });
+    if (candidate.confirmationPrice !== null) drawings.push({ id: `scan-${direction}-confirmation-${setupKey}`, tool: "horizontal_line", anchors: [{ epoch: now, price: candidate.confirmationPrice }], color: direction === "RISE" ? "#2bbf91" : "#e58a70", width: 2, lineStyle: "solid", locked: true });
+    if (candidate.targetPrice !== null) drawings.push({ id: `scan-${direction}-target-${setupKey}`, tool: "target_level", anchors: [{ epoch: now, price: candidate.targetPrice }], color: "#e0bd68", width: 1, lineStyle: "dashed", locked: true });
   }
   const findings = [
     `Trend is ${trend.toLowerCase()}; swing structure: ${structure}; analysis structure: ${input.analysis.structure}.`,

@@ -927,18 +927,22 @@ export function DashboardTerminal({ userLabel, signOutAction, derivError, derivC
     const confirmedEntry = Boolean(entrySetup?.status === "CONFIRMED" && entrySetup.expiresAt > Date.now() / 1000);
     const tradeDecision = !confirmedEntry || (screenShareActive && (!freshVisualResult || freshVisualResult.overallVerification !== "VERIFIED" || freshVisualResult.decision.direction !== freshScan?.direction)) ? "WAIT" : freshScan?.direction ?? "WAIT";
     automationDecisionRef.current = tradeDecision;
+    const priceLabel = (price: number | null | undefined) => price == null ? "—" : price.toLocaleString(undefined, { maximumSignificantDigits: 8 });
+    const retestExplanation = forecastDirection && entrySetup?.status === "RETEST_PENDING" && freshScan?.structure
+      ? `${forecastDirection} bias only. Current price ${priceLabel(freshScan.structure.currentPrice)} is outside the planned retest zone ${priceLabel(entrySetup.entryLow)}–${priceLabel(entrySetup.entryHigh)}. Wait for price to return to the zone and confirm at ${priceLabel(entrySetup.confirmationPrice)}; do not chase.`
+      : null;
     const scanWaitReason = freshScan?.explanation.replace(/^WAIT(?:\s+because|\s+.*?NO TRADE\.)?\s*/i, "") ?? "No fresh verified entry is available.";
     const tradeExplanation = tradeDecision === "WAIT"
       ? !freshScan ? `Automatic scan is starting for ${symbol}.`
         : screenShareActive && (!freshVisualResult || freshVisualResult.overallVerification !== "VERIFIED" || freshVisualResult.decision.direction !== freshScan.direction) ? "The shared screen and verified market analysis disagree or are stale; quote requests remain blocked."
-          : forecastDirection ? `${forecastDirection} bias. ${entrySetup?.reason ?? scanWaitReason} ${scanWaitReason.includes("Higher-timeframe") ? "Higher-timeframe evidence conflicts, so the entry remains blocked." : "Automatic scans refresh every 15 seconds."}`
+          : forecastDirection ? `${retestExplanation ?? `${forecastDirection} bias. ${entrySetup?.reason ?? scanWaitReason}`} ${scanWaitReason.includes("Higher-timeframe") ? "Higher-timeframe evidence conflicts, so the entry remains blocked." : "Automatic scans refresh every 15 seconds."}`
             : scanWaitReason
       : freshScan?.explanation ?? "No current explanation is available.";
     const canRequestScannedTrade = Boolean(freshScan?.signalId && confirmedEntry && freshScan.direction !== "WAIT" && !["high", "unassessed"].includes(freshScan.risk) && (!screenShareActive || (freshVisualResult?.overallVerification === "VERIFIED" && freshVisualResult.decision.direction === freshScan.direction)));
     const requestTradeBlockReason = (direction: "RISE" | "FALL") => {
       if (!freshScan?.signalId) return "Scan the live market first. No fresh verified signal is available.";
       if (freshScan.direction === "WAIT") return forecastDirection === direction
-        ? `${direction} bias: ${entrySetup?.reason ?? freshScan.explanation} Quote is blocked until the verified entry trigger confirms; automatic scans refresh every 15 seconds.`
+        ? `${retestExplanation ?? `${direction} bias: ${entrySetup?.reason ?? freshScan.explanation}`} Quote is blocked until the verified entry trigger confirms; stake is not submitted. Automatic scans refresh every 15 seconds.`
         : `${forecastDirection ? `Current bias is ${forecastDirection}` : "No directional bias is confirmed"}. ${direction} quote is blocked. Automatic scans refresh every 15 seconds.`;
       if (freshScan.direction !== direction) return `The latest verified scan confirms ${freshScan.direction}. ${direction} is blocked until a fresh scan confirms it.`;
       if (!confirmedEntry) return `The ${direction} setup has not reached its confirmed entry trigger yet.`;

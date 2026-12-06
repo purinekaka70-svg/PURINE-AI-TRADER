@@ -264,6 +264,8 @@ test("Trade scan uses verified Deriv analysis and only enables a fresh matching 
   assert.match(terminal, /SCAN MARKET/);
   assert.match(terminal, /freshScan\.direction !== "WAIT"/);
   assert.match(terminal, /const forecastDirection = freshScan\?\.direction/);
+  assert.match(terminal, /outside the planned retest zone/);
+  assert.match(terminal, /stake is not submitted/);
   assert.match(terminal, /AI ENTRY STATUS/);
   assert.doesNotMatch(terminal, /WAIT: no order can be requested\. Rescan after the next market movement/);
   assert.match(terminal, /scanResult\.durationMinutes === contractDurationMinutes/);

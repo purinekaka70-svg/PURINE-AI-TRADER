@@ -9,6 +9,9 @@
 .trade-panel-title{padding-bottom:13px}
 .trade-panel-title h2{font-size:20px}
 .trade-order-fields{grid-template-columns:1fr 1fr;gap:12px}
+.trade-stake-limit-action{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border:1px solid #715b31;border-radius:5px;background:#211c12;color:#dfc16e;font-size:10px;line-height:1.35}
+.trade-stake-limit-action button{flex:none;padding:7px 9px;border:1px solid #90753b;border-radius:4px;background:#342a17;color:#f1d27a;font:700 9px 'DM Sans';cursor:pointer}
+.trade-stake-limit-action button:disabled{opacity:.55;cursor:wait}
 .trade-scan-button{min-height:44px;border:1px solid #a8893f;border-radius:5px;background:#302713;color:#f1d27a;font:700 11px 'DM Sans';letter-spacing:.45px;cursor:pointer}
 .trade-scan-button:hover:not(:disabled){background:#403317}
 .trade-scan-button:disabled{opacity:.55;cursor:not-allowed}

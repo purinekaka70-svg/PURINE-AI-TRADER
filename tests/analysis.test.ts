@@ -378,6 +378,7 @@ test("Deriv orders are explicitly Demo-only and use a validated proposal ID", ()
   const purchase = readFileSync(join(process.cwd(), "src/app/api/deriv/demo/trades/[id]/purchase/route.ts"), "utf8");
   const transport = readFileSync(join(process.cwd(), "src/lib/deriv/demo-ws.ts"), "utf8");
   const recovery = readFileSync(join(process.cwd(), "src/app/api/deriv/demo/trades/[id]/route.ts"), "utf8");
+  const terminal = readFileSync(join(process.cwd(), "src/components/dashboard/terminal.tsx"), "utf8");
   const rejectProposal = readFileSync(join(process.cwd(), "supabase/migrations/20261206210000_reject_unsubmitted_demo_proposals.sql"), "utf8");
   assert.match(execution, /openDerivDemoSocket\(auth\.token, account\.account_id\)/);
   assert.match(execution, /account_type\?\.toLowerCase\(\) === "demo"/);
@@ -400,6 +401,9 @@ test("Deriv orders are explicitly Demo-only and use a validated proposal ID", ()
   assert.match(transport, /new DerivRequestError\(expectedType/);
   assert.match(purchase, /rejection\?\.providerMessage/);
   assert.doesNotMatch(transport, /\/trading\/v1\/options\/ws\/real/);
+  assert.match(terminal, /max="100000" step="0\.01" value=\{demoStake\}/);
+  assert.match(terminal, /raiseDemoMaximumToStake/);
+  assert.match(terminal, /Demo maximum set to .*This only changes the cap; it does not place a trade/);
 });
 
 test("main application has no paper-trading API routes", () => {

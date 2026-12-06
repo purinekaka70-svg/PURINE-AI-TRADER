@@ -5,6 +5,8 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { DERIV_TOKEN_COOKIE, openDerivToken } from "@/lib/deriv/token-cookie";
 import { parseVerifiedDerivAccounts } from "@/lib/deriv/accounts";
 import { closeDerivSocket, openDerivDemoSocket, requestDerivMessage } from "@/lib/deriv/demo-ws";
+import { isDerivFlag } from "@/lib/deriv/flags";
+import { DerivRequestError } from "@/lib/deriv/demo-ws";
 import { centralSystemStatus } from "@/lib/analysis/system-status";
 
 export const dynamic = "force-dynamic";
@@ -42,8 +44,8 @@ export async function POST(request: Request, context: Context) {
     const beforeResponse = await requestDerivMessage(socket, { proposal_open_contract: 1, contract_id: contractId }, "proposal_open_contract");
     const before = row(beforeResponse.proposal_open_contract);
     if (!before || Number(before.contract_id) !== contractId) return NextResponse.json({ error: "Deriv did not verify the stored contract ID." }, { status: 502 });
-    if (before.is_sold === true || before.is_expired === true) return NextResponse.json({ status: "settled", contractId, message: "Deriv already closed or settled this contract. Refresh its broker result." }, { status: 409 });
-    if (before.is_valid_to_sell !== true) return NextResponse.json({ error: "Deriv says this contract cannot be sold early right now." }, { status: 409 });
+    if (isDerivFlag(before.is_sold) || isDerivFlag(before.is_expired)) return NextResponse.json({ status: "settled", contractId, message: "Deriv already closed or settled this contract. Refresh its broker result." }, { status: 409 });
+    if (!isDerivFlag(before.is_valid_to_sell)) return NextResponse.json({ error: "Deriv says this contract cannot be sold early right now." }, { status: 409 });
 
     const admin = createAdminClient();
     const { data: begun, error: beginError } = await admin.rpc("begin_deriv_demo_close", { p_trade_id: trade.id, p_user_id: userId });
@@ -56,16 +58,19 @@ export async function POST(request: Request, context: Context) {
     const after = row(afterResponse.proposal_open_contract);
     if (!after || Number(after.contract_id) !== contractId) return NextResponse.json({ error: "Deriv accepted a close request, but its final result is not available yet. Refresh contract status." }, { status: 202 });
     const profit = Number(after.profit);
-    const isClosed = after.is_sold === true || after.is_expired === true;
+    const isSold = isDerivFlag(after.is_sold);
+    const isExpired = isDerivFlag(after.is_expired);
+    const isClosed = isSold || isExpired;
     if (isClosed && Number.isFinite(profit)) {
       const exit = Number(after.sell_price ?? sale.sold_for);
-      const response = { contract_id: contractId, status: after.status ?? "sold", is_sold: after.is_sold === true, is_expired: after.is_expired === true, profit, sell_price: Number.isFinite(exit) ? exit : null, buy_price: Number(after.buy_price), currency: account.currency, close_request: "user_or_guarded_demo_close" };
-      const { error: settleError } = await admin.rpc("settle_deriv_demo_contract", { p_trade_id: trade.id, p_status: after.is_sold === true ? "sold" : profit > 0 ? "won" : profit < 0 ? "lost" : "breakeven", p_exit_price: Number.isFinite(exit) ? exit : null, p_profit_loss: profit, p_response: response });
+      const response = { contract_id: contractId, status: after.status ?? "sold", is_sold: isSold, is_expired: isExpired, profit, sell_price: Number.isFinite(exit) ? exit : null, buy_price: Number(after.buy_price), currency: account.currency, close_request: "user_or_guarded_demo_close" };
+      const { error: settleError } = await admin.rpc("settle_deriv_demo_contract", { p_trade_id: trade.id, p_status: isSold ? "sold" : profit > 0 ? "won" : profit < 0 ? "lost" : "breakeven", p_exit_price: Number.isFinite(exit) ? exit : null, p_profit_loss: profit, p_response: response });
       if (settleError) return NextResponse.json({ error: "Deriv closed the contract, but PURINE could not store the verified result. Refresh the trade before retrying." }, { status: 503 });
       return NextResponse.json({ status: "sold", contractId, profit, currency: account.currency, systemStatus: centralSystemStatus("RECORDING_SETTLEMENT", { market: trade.market_symbol, detail: `Deriv confirmed the closed result for contract ${contractId}.` }) }, { headers: { "Cache-Control": "private, no-store" } });
     }
     return NextResponse.json({ status: "closing", contractId, message: "Deriv accepted the close request. Refresh shortly for the final settlement." }, { status: 202, headers: { "Cache-Control": "private, no-store" } });
-  } catch {
+  } catch (error) {
+    if (error instanceof DerivRequestError) return NextResponse.json({ error: `Deriv rejected the close (${error.code}): ${error.providerMessage || "check the contract's sell window and account status."}` }, { status: 502 });
     return NextResponse.json({ error: "Deriv's close response is uncertain. Refresh the contract status before retrying." }, { status: 502 });
   } finally { if (socket) closeDerivSocket(socket); }
 }

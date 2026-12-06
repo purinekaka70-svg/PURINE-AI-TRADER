@@ -5,6 +5,7 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { DERIV_TOKEN_COOKIE, openDerivToken } from "@/lib/deriv/token-cookie";
 import { parseVerifiedDerivAccounts } from "@/lib/deriv/accounts";
 import { closeDerivSocket, openDerivDemoSocket, requestDerivMessage } from "@/lib/deriv/demo-ws";
+import { isDerivFlag } from "@/lib/deriv/flags";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -69,18 +70,20 @@ async function handle(_request: Request, context: Context, allowReconcile: boole
     ]);
     const contract = record(contractResponse.proposal_open_contract);
     if (!contract || Number(contract.contract_id) !== Number(trade.contract_id)) return NextResponse.json({ error: "Deriv's contract update did not match the stored contract." }, { status: 502 });
-    const isComplete = contract.is_sold === true || contract.is_expired === true;
+    const isSold = isDerivFlag(contract.is_sold);
+    const isExpired = isDerivFlag(contract.is_expired);
+    const isComplete = isSold || isExpired;
     const profit = Number(contract.profit);
     if (isComplete && Number.isFinite(profit)) {
-      const status = contract.is_sold === true ? "sold" : profit > 0 ? "won" : profit < 0 ? "lost" : "breakeven";
+      const status = isSold ? "sold" : profit > 0 ? "won" : profit < 0 ? "lost" : "breakeven";
       const rawExit = contract.sell_price ?? contract.exit_tick ?? contract.current_spot;
       const exitPrice = Number(rawExit);
-      const safeContract = { contract_id: Number(contract.contract_id), status: contract.status, is_sold: contract.is_sold === true, is_expired: contract.is_expired === true, profit, sell_price: Number.isFinite(exitPrice) ? exitPrice : null, buy_price: Number(contract.buy_price), currency: typeof contract.currency === "string" ? contract.currency : account.currency ?? null, date_expiry: Number(contract.date_expiry) };
+      const safeContract = { contract_id: Number(contract.contract_id), status: contract.status, is_sold: isSold, is_expired: isExpired, profit, sell_price: Number.isFinite(exitPrice) ? exitPrice : null, buy_price: Number(contract.buy_price), currency: typeof contract.currency === "string" ? contract.currency : account.currency ?? null, date_expiry: Number(contract.date_expiry) };
       const { error: settleError } = await createAdminClient().rpc("settle_deriv_demo_contract", { p_trade_id: trade.id, p_status: status, p_exit_price: Number.isFinite(exitPrice) ? exitPrice : null, p_profit_loss: profit, p_response: safeContract });
       if (settleError) return NextResponse.json({ error: "Deriv settlement was received but could not be stored." }, { status: 503 });
     }
     const balance = record(balanceResponse.balance);
-    return NextResponse.json({ tradeId: trade.id, mode: "DEMO", monitored: true, contract: { status: contract.status, is_sold: contract.is_sold === true, is_expired: contract.is_expired === true, is_valid_to_sell: contract.is_valid_to_sell === true, profit: Number.isFinite(profit) ? profit : null, current_spot: Number.isFinite(Number(contract.current_spot)) ? Number(contract.current_spot) : null, date_expiry: Number(contract.date_expiry) }, balance: balance && Number.isFinite(Number(balance.balance)) ? { amount: Number(balance.balance), currency: String(balance.currency ?? "") } : null }, { headers: { "Cache-Control": "private, no-store" } });
+    return NextResponse.json({ tradeId: trade.id, mode: "DEMO", monitored: true, contract: { status: contract.status, is_sold: isSold, is_expired: isExpired, is_valid_to_sell: isDerivFlag(contract.is_valid_to_sell), profit: Number.isFinite(profit) ? profit : null, current_spot: Number.isFinite(Number(contract.current_spot)) ? Number(contract.current_spot) : null, date_expiry: Number(contract.date_expiry) }, balance: balance && Number.isFinite(Number(balance.balance)) ? { amount: Number(balance.balance), currency: String(balance.currency ?? "") } : null }, { headers: { "Cache-Control": "private, no-store" } });
   } catch { return NextResponse.json({ error: "Deriv Demo contract status is temporarily unavailable. The contract was not resubmitted." }, { status: 502 }); }
   finally { if (socket) closeDerivSocket(socket); }
 }

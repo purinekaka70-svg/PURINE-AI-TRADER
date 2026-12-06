@@ -10,6 +10,7 @@ import type { CentralSystemStatus } from "@/lib/analysis/system-status";
 import { DerivCandlestickChart, type Candle, type CandleTimeframe } from "@/components/dashboard/deriv-candlestick-chart";
 import type { MarketScan as MarketScanData } from "@/lib/analysis/market-scanner";
 import type { ChartDrawing } from "@/lib/chart/drawings";
+import { isDerivFlag } from "@/lib/deriv/flags";
 
 type Market = { symbol: string; displayName: string };
 type Tick = { quote: number; epoch: number };
@@ -508,12 +509,12 @@ export function DashboardTerminal({ userLabel, signOutAction, derivError, derivC
             && (scanResult.structure?.setups[oppositeDirection].expiresAt ?? 0) > Date.now() / 1000;
           const reachedTakeProfit = autoCloseEnabled && contract.profit >= Number(takeProfitAmount);
           const reachedStopLoss = autoCloseEnabled && contract.profit <= -Number(stopLossAmount);
-          const canCloseForReversal = reversalScan && contract.is_valid_to_sell === true && typeof contract.profit === "number" && Number.isFinite(contract.profit) && contract.profit > 0;
+          const canCloseForReversal = reversalScan && isDerivFlag(contract.is_valid_to_sell) && typeof contract.profit === "number" && Number.isFinite(contract.profit) && contract.profit > 0;
           if ((canCloseForReversal || reachedTakeProfit || reachedStopLoss) && !autoCloseBusyRef.current.has(trade.id)) {
             autoCloseBusyRef.current.add(trade.id);
             try { await closeDemoTrade(trade, false); } finally { autoCloseBusyRef.current.delete(trade.id); }
           } else if (reversalScan && (contract.is_valid_to_sell !== true || !(typeof contract.profit === "number" && contract.profit > 0))) {
-            setDemoContractSnapshots(current => ({ ...current, [trade.id]: { ...current[trade.id], profit: contract.profit ?? null, currentSpot: contract.current_spot ?? null, status: contract.is_valid_to_sell === true ? "REVERSAL VERIFIED · WATCHING FOR PROFIT" : "REVERSAL VERIFIED · WAITING FOR DERIV SELL WINDOW", sampledAt: Date.now() } }));
+            setDemoContractSnapshots(current => ({ ...current, [trade.id]: { ...current[trade.id], profit: contract.profit ?? null, currentSpot: contract.current_spot ?? null, status: isDerivFlag(contract.is_valid_to_sell) ? "REVERSAL VERIFIED · WATCHING FOR PROFIT" : "REVERSAL VERIFIED · WAITING FOR DERIV SELL WINDOW", sampledAt: Date.now() } }));
           }
           return false;
         } catch { return false; }

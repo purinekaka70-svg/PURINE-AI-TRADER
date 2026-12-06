@@ -16,6 +16,7 @@ import { evaluateSetupOutcome, scanMarketStructure } from "../src/lib/analysis/m
 import { estimateEmpiricalDirectionalRates, evaluateFixedPayoutExpectedValue } from "../src/lib/analysis/rise-fall-calibration.ts";
 import { analyzeMarketStructure } from "../src/lib/analysis/market-structure.ts";
 import { derivContractTypeForDirection } from "../src/lib/analysis/deriv-contracts.ts";
+import { isDerivFlag } from "../src/lib/deriv/flags.ts";
 
 function fixture() {
   const candles: CandleObservation[] = [];
@@ -475,16 +476,25 @@ test("Demo manual and AI close paths verify an open sellable contract and use co
   const closeMigration = readFileSync(join(process.cwd(), "supabase/migrations/20261206110000_demo_contract_early_close_guard.sql"), "utf8");
   const terminal = readFileSync(join(process.cwd(), "src/components/dashboard/terminal.tsx"), "utf8");
   assert.match(closeRoute, /openDerivDemoSocket/);
-  assert.match(closeRoute, /is_valid_to_sell !== true/);
+  assert.match(closeRoute, /isDerivFlag\(before\.is_valid_to_sell\)/);
+  assert.match(closeRoute, /isDerivFlag\(after\.is_sold\)/);
+  assert.match(closeRoute, /Deriv rejected the close/);
+  assert.match(closeRoute, /sell: contractId, price: 0/);
+  assert.match(readFileSync(join(process.cwd(), "src/app/api/deriv/demo/trades/[id]/route.ts"), "utf8"), /isDerivFlag\(contract\.is_valid_to_sell\)/);
   assert.match(closeRoute, /sell: contractId, price: 0/);
   assert.match(closeMigration, /begin_deriv_demo_close/);
   assert.match(terminal, /reachedTakeProfit/);
   assert.match(terminal, /reachedStopLoss/);
-  assert.match(terminal, /canCloseForReversal = reversalScan && contract\.is_valid_to_sell === true && typeof contract\.profit === "number"[^;]*contract\.profit > 0/);
+  assert.match(terminal, /canCloseForReversal = reversalScan && isDerivFlag\(contract\.is_valid_to_sell\) && typeof contract\.profit === "number"[^;]*contract\.profit > 0/);
   assert.match(terminal, /const timer = setInterval\(\(\) => void monitor\(\), 10000\)/);
   assert.match(terminal, /snapshot\?\.expiresAt \? snapshot\.expiresAt \* 1000/);
   assert.match(terminal, /timeRemaining\(trade, snapshot\)/);
   assert.match(terminal, /Close contract/);
+});
+
+test("Deriv contract flags accept current numeric and legacy boolean encodings", () => {
+  for (const value of [true, 1, "1"]) assert.equal(isDerivFlag(value), true);
+  for (const value of [false, 0, "0", null, undefined, "true"]) assert.equal(isDerivFlag(value), false);
 });
 
 test("Demo performance is complete and grouped by account and currency", () => {
@@ -1004,8 +1014,8 @@ test("Trade bias and entry are distinguished and reversal exits match the open c
   assert.match(terminal, /scanResult\.durationMinutes === Number\(trade\.duration_value\)/);
   assert.match(terminal, /scanResult\.timeframe === trade\.signal_timeframe_seconds/);
   assert.match(terminal, /scanResult\.structure\?\.setups\[oppositeDirection\]\.status === "CONFIRMED"/);
-  assert.match(terminal, /reversalScan && contract\.is_valid_to_sell === true/);
+  assert.match(terminal, /reversalScan && isDerivFlag\(contract\.is_valid_to_sell\)/);
   assert.match(tradeList, /signal_timeframe_seconds/);
-  assert.match(tradeStatus, /is_valid_to_sell: contract\.is_valid_to_sell === true/);
-  assert.match(closeRoute, /before\.is_valid_to_sell !== true/);
+  assert.match(tradeStatus, /is_valid_to_sell: isDerivFlag\(contract\.is_valid_to_sell\)/);
+  assert.match(closeRoute, /!isDerivFlag\(before\.is_valid_to_sell\)/);
 });

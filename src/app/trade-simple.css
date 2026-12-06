@@ -44,6 +44,9 @@
 .trade-ai-decision>div b{font-size:20px}
 .trade-ai-decision p{font-size:11px;line-height:1.5}
 .trade-ai-decision>small{font-size:9px}
+.trade-personal-learning{display:grid;gap:5px;padding:10px 12px;border:1px solid #34433d;border-radius:5px;background:#0e1714;color:#b8c8bf;font-size:10px}
+.trade-personal-learning b{color:#6cdbb0;font-size:10px}
+.trade-personal-learning small{color:#899b91;font-size:9px;line-height:1.45}
 .trade-direction-buttons{gap:10px}
 .trade-direction-buttons button{min-height:52px;font-size:10px}
 .trade-tools-drawer,.trade-screen-panel,.trade-ai-panel,.trade-contracts-panel{padding:0 14px}
@@ -58,6 +61,8 @@
 .trade-auto-close>div{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 .trade-auto-close label{display:grid;gap:5px;color:#99a59e;font-size:9px}
 .trade-auto-close input{height:32px;padding:0 8px;border:1px solid #38403a;border-radius:4px;background:#0b100d;color:#e8eee9;font:11px 'DM Sans'}
+.trade-auto-close input[type=checkbox]{width:14px;height:14px;padding:0;accent-color:#35c994}
+.trade-auto-close .trade-stop-loss-opt-in{display:flex;align-items:center;gap:7px}
 .trade-ai-close-toggle{min-height:34px;border:1px solid #559377;border-radius:4px;background:#15382a;color:#d7ffeb;font:700 9px 'DM Sans';cursor:pointer}
 .trade-auto-close>small{color:#85928a;font-size:8px;line-height:1.45}
 .trade-contracts-panel[open] .trade-contract-list{padding-bottom:12px}

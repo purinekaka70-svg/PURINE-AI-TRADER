@@ -10,6 +10,7 @@ import { evaluateSetupOutcome, scanMarketStructure, type EntrySetup } from "@/li
 import { closedCandlesByTimeframe } from "@/lib/analysis/candle-completion";
 import { readSafeJson } from "@/lib/http/safe-json";
 import { estimateEmpiricalDirectionalRates } from "@/lib/analysis/rise-fall-calibration";
+import { applyPersonalLearningGuard, summarizePersonalTradeFeedback } from "@/lib/analysis/personal-learning";
 
 export const dynamic = "force-dynamic";
 const payloadSchema = z.object({
@@ -76,11 +77,12 @@ export async function POST(request: Request) {
   const { analysis, timeframeAnalyses, timeframeConfirmation } = acrossTimeframes;
   const strategyVersion = "central-engine-v3-entry-confirmation";
   const durations = [1, 2, 5, 10, 15] as const;
-  const [signalPerformanceResult, learningResult, riskResult, annotationResult, ...calibrationResults] = await Promise.all([
+  const [signalPerformanceResult, learningResult, riskResult, annotationResult, personalFeedbackResult, ...calibrationResults] = await Promise.all([
     supabase.rpc("get_signal_performance", { p_market_symbol: parsed.data.symbol }),
     supabase.rpc("get_strategy_learning_performance", { p_market_symbol: parsed.data.symbol }),
     supabase.from("deriv_demo_risk_settings").select("trading_enabled,emergency_stop,max_stake,daily_loss_limit,max_open_contracts").eq("user_id", subject).maybeSingle(),
     supabase.from("chart_drawings").select("drawings").eq("user_id", subject).eq("market_symbol", parsed.data.symbol).maybeSingle(),
+    supabase.from("trade_journal").select("direction,result").eq("user_id", subject).eq("market_symbol", parsed.data.symbol).eq("hypothetical", false).in("result", ["win", "loss"]).order("closed_at", { ascending: false }).limit(500),
     ...durations.map(duration => admin.from("ai_signals").select("direction,outcome,evaluated_epoch")
       .eq("user_id", subject).eq("market_symbol", parsed.data.symbol)
       .eq("timeframe_seconds", parsed.data.timeframe).eq("duration_minutes", duration)
@@ -92,6 +94,7 @@ export async function POST(request: Request) {
     (calibrationResults[index]?.data ?? []).map(item => ({ direction: item.direction as "RISE" | "FALL" | "WAIT", outcome: item.outcome as "win" | "loss" | "neutral" | null, evaluatedEpoch: Number(item.evaluated_epoch) })), duration, latest.epoch,
   )]));
   const empiricalRates = ratesByDuration[parsed.data.durationMinutes];
+  const personalLearning = summarizePersonalTradeFeedback((personalFeedbackResult.data ?? []).map(item => ({ direction: item.direction as "RISE" | "FALL", result: item.result as "win" | "loss" })), !personalFeedbackResult.error);
   const signalPerformance = Array.isArray(signalPerformanceResult.data) ? signalPerformanceResult.data[0] : null;
   const learningRows = Array.isArray(learningResult.data) ? learningResult.data : [];
     const learned = learningRows.find((item: Record<string, unknown>) => item.market_symbol === parsed.data.symbol && item.timeframe_seconds === parsed.data.timeframe && item.strategy_version === strategyVersion) as Record<string, unknown> | undefined;
@@ -145,7 +148,8 @@ export async function POST(request: Request) {
     .sort((a, b) => (b.empiricalRate?.lowerBound95 ?? 0) - (a.empiricalRate?.lowerBound95 ?? 0))[0] ?? null;
   const entrySetup = scanDirection === "RISE" || scanDirection === "FALL" ? marketScan?.setups[scanDirection] ?? null : null;
   const biasConfirmed = promoteConfirmedBiasEntry(provisionalDecision, shortTermBias, entrySetup);
-  const decision = requireConfirmedEntry(biasConfirmed, biasConfirmed.direction === "RISE" || biasConfirmed.direction === "FALL" ? marketScan?.setups[biasConfirmed.direction] ?? null : null);
+  const confirmedDecision = requireConfirmedEntry(biasConfirmed, biasConfirmed.direction === "RISE" || biasConfirmed.direction === "FALL" ? marketScan?.setups[biasConfirmed.direction] ?? null : null);
+  const decision = applyPersonalLearningGuard(confirmedDecision, personalLearning);
   const finalAnalysis = { ...analysis, direction: decision.direction, evidenceScore: decision.direction === "WAIT" ? 0 : analysis.evidenceScore, rejectionReasons: decision.rejectionReasons, explanation: decision.explanation };
   const row = {
     user_id: subject,
@@ -227,5 +231,5 @@ export async function POST(request: Request) {
     const { data: recent } = await admin.from("risk_events").select("id").eq("user_id", subject).eq("market_symbol", parsed.data.symbol).eq("event_type", event.eventType).gte("created_at", since).limit(1);
     if (!recent?.length) await admin.from("risk_events").insert({ user_id: subject, market_symbol: parsed.data.symbol, severity: event.severity, event_type: event.eventType, details: event.details });
   }
-  return NextResponse.json({ analysis: finalAnalysis, decision, shortTermBias, marketScan, empiricalDirectionalRates: { durationMinutes: parsed.data.durationMinutes, timeframeSeconds: parsed.data.timeframe, method: "non-overlapping matured outcomes for this user, market, timeframe, duration, and strategy", minimumSamplesPerDirection: 30, RISE: empiricalRates.RISE, FALL: empiricalRates.FALL }, durationOutlook: { recommendation: recommendedDuration ? { durationMinutes: recommendedDuration.durationMinutes, direction: recommendedDuration.direction, conservativeHistoricalRate: recommendedDuration.empiricalRate?.lowerBound95, sampleCount: recommendedDuration.empiricalRate?.samples, note: "Strongest calibrated history among current confirmed entries; verify the live quote expected value before purchase." } : null, candidates: durationOutlook }, systemStatus: centralSystemStatus(decision.direction === "WAIT" ? "WAITING_FOR_OPPORTUNITY" : "OPPORTUNITY_DETECTED", { market: parsed.data.symbol, detail: decision.direction === "WAIT" ? decision.explanation : "A verified directional setup passed market and timeframe checks; execution still requires risk validation." }), timeframeAnalyses: timeframeAnalyses.map(item => ({ timeframeSeconds: item.timeframeSeconds, ema9: item.analysis.emaFast, ema21: item.analysis.emaSlow, ema50: item.analysis.ema50, macd: item.analysis.macd, macdSignal: item.analysis.macdSignal, structure: item.analysis.structure })), timeframeConfirmation, signalRecorded: Boolean(data?.id), signalId: data?.id ?? null }, { headers: { "Cache-Control": "private, no-store" } });
+  return NextResponse.json({ analysis: finalAnalysis, decision, shortTermBias, marketScan, personalLearning, empiricalDirectionalRates: { durationMinutes: parsed.data.durationMinutes, timeframeSeconds: parsed.data.timeframe, method: "non-overlapping matured outcomes for this user, market, timeframe, duration, and strategy", minimumSamplesPerDirection: 30, RISE: empiricalRates.RISE, FALL: empiricalRates.FALL }, durationOutlook: { recommendation: recommendedDuration ? { durationMinutes: recommendedDuration.durationMinutes, direction: recommendedDuration.direction, conservativeHistoricalRate: recommendedDuration.empiricalRate?.lowerBound95, sampleCount: recommendedDuration.empiricalRate?.samples, note: "Strongest calibrated history among current confirmed entries; verify the live quote expected value before purchase." } : null, candidates: durationOutlook }, systemStatus: centralSystemStatus(decision.direction === "WAIT" ? "WAITING_FOR_OPPORTUNITY" : "OPPORTUNITY_DETECTED", { market: parsed.data.symbol, detail: decision.direction === "WAIT" ? decision.explanation : "A verified directional setup passed market and timeframe checks; execution still requires risk validation." }), timeframeAnalyses: timeframeAnalyses.map(item => ({ timeframeSeconds: item.timeframeSeconds, ema9: item.analysis.emaFast, ema21: item.analysis.emaSlow, ema50: item.analysis.ema50, macd: item.analysis.macd, macdSignal: item.analysis.macdSignal, structure: item.analysis.structure })), timeframeConfirmation, signalRecorded: Boolean(data?.id), signalId: data?.id ?? null }, { headers: { "Cache-Control": "private, no-store" } });
 }

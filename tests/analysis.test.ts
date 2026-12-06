@@ -404,7 +404,10 @@ test("Trade scan uses verified Deriv analysis and only enables a fresh matching 
   assert.match(terminal, /fetch\("\/api\/analysis\/evaluate"/);
   assert.match(terminal, /SCAN MARKET/);
   assert.match(terminal, /freshScan\.direction !== "WAIT"/);
-  assert.match(terminal, /activeEntryDrawing/);
+  assert.match(terminal, /forecastEntryDrawing/);
+  assert.match(terminal, /scan-entry-\$\{direction\}/);
+  assert.match(terminal, /entry level \{priceLabel\(freshScan\.structure\.currentPrice\)\}/);
+  assert.doesNotMatch(terminal, /activeEntryDrawing|scan-MAJOR_SUPPORT/);
   assert.match(terminal, /restoredScan\.scannedAt/);
   assert.match(terminal, /const forecastDirection = freshScan\?\.direction/);
   assert.match(terminal, /entryZoneExplanation/);
@@ -644,6 +647,8 @@ test("saved drawings are user and market scoped, chart anchored, and only contex
   assert.match(chart, /api\/chart\/drawings/);
   assert.match(primitive, /implements ISeriesPrimitive/);
   assert.match(primitive, /automaticLabel/);
+  assert.match(primitive, /scan-entry-\(RISE\|FALL\)/);
+  assert.match(primitive, /ENTRY · \$\{entry\[2\]\}M/);
   assert.match(primitive, /useMediaCoordinateSpace/);
   assert.match(decision, /USER_PROVIDED_UNVERIFIED/);
 });

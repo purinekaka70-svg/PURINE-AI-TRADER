@@ -107,6 +107,8 @@ export class ChartDrawingPrimitive implements ISeriesPrimitive<Time> {
   }
 
   private automaticLabel(id: string) {
+    const entry = /^scan-entry-(RISE|FALL)-(\d+)-/.exec(id);
+    if (entry) return `${entry[1]} ENTRY · ${entry[2]}M`;
     const setup = /^scan-(RISE|FALL)-(zone|confirmation|invalidation|target)-/.exec(id);
     if (setup) return `${setup[1]} ${({ zone: "ENTRY ZONE", confirmation: "CONFIRM", invalidation: "STOP", target: "TARGET" } as const)[setup[2] as "zone" | "confirmation" | "invalidation" | "target"]}`;
     if (id.startsWith("scan-bullish")) return "BULLISH STRUCTURE BREAK";

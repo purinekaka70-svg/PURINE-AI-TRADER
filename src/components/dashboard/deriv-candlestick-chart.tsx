@@ -126,7 +126,9 @@ export function DerivCandlestickChart({ symbol, timeframe, onTimeframeChange, ca
       const result = await response.json() as { drawings?: ChartDrawing[]; error?: string };
       if (!response.ok) throw new Error(result.error ?? "Saved drawings could not be loaded.");
       if (cancelled) return;
-      const saved = Array.isArray(result.drawings) ? result.drawings : [];
+      // Remove legacy scanner overlays from saved chart state. Live AI entry
+      // levels are supplied separately as one stable, signal-scoped drawing.
+      const saved = Array.isArray(result.drawings) ? result.drawings.filter(drawing => !drawing.id.startsWith("scan-")) : [];
       drawingsRef.current = saved;
       setDrawings(saved);
       setDrawingsReadyKey(symbol);

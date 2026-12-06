@@ -480,6 +480,10 @@ test("Demo manual and AI close paths verify an open sellable contract and use co
   assert.match(closeMigration, /begin_deriv_demo_close/);
   assert.match(terminal, /reachedTakeProfit/);
   assert.match(terminal, /reachedStopLoss/);
+  assert.match(terminal, /canCloseForReversal = reversalScan && contract\.is_valid_to_sell === true && typeof contract\.profit === "number"[^;]*contract\.profit > 0/);
+  assert.match(terminal, /const timer = setInterval\(\(\) => void monitor\(\), 10000\)/);
+  assert.match(terminal, /snapshot\?\.expiresAt \? snapshot\.expiresAt \* 1000/);
+  assert.match(terminal, /timeRemaining\(trade, snapshot\)/);
   assert.match(terminal, /Close contract/);
 });
 

@@ -1050,8 +1050,10 @@ export function DashboardTerminal({ userLabel, signOutAction, derivError, derivC
     const visualContextMatches = visualResult?.context.symbol === symbol && visualResult.context.timeframeSeconds === timeframe && Math.abs(visualResult.context.stake - Number(demoStake)) <= 0.001 && visualResult.context.currency.toUpperCase() === currentCurrency && visualResult.context.durationMinutes === contractDurationMinutes && Boolean(selectedDemoAccount);
     const freshVisualResult = visualContextMatches && visualResult && Date.now() - new Date(visualResult.observedAt).getTime() < 40_000 ? visualResult : null;
     const freshScan = scanResult?.symbol === symbol && scanResult.timeframe === timeframe && scanResult.durationMinutes === contractDurationMinutes && Date.now() - scanResult.scannedAt < 45_000 ? scanResult : null;
-    const visibleScan = scanResult?.symbol === symbol && scanResult.timeframe === timeframe && scanResult.durationMinutes === contractDurationMinutes && scanResult.structure && scanResult.structure.expiresAt > Date.now() / 1000 ? scanResult : null;
-    const currentEntryDrawing = forecastEntryDrawing?.context === `${symbol}|${timeframe}|${contractDurationMinutes}` && forecastEntryDrawing.expiresAt > Date.now() ? [forecastEntryDrawing.drawing] : [];
+    // Chart annotations remain useful after an entry plan expires or the user
+    // changes contract duration. Keep them until a scan for this chart replaces them.
+    const visibleScan = scanResult?.symbol === symbol && scanResult.timeframe === timeframe && scanResult.structure ? scanResult : null;
+    const currentEntryDrawing = forecastEntryDrawing?.context.startsWith(`${symbol}|${timeframe}|`) ? [forecastEntryDrawing.drawing] : [];
     const chartAutomaticDrawings = [...(visibleScan?.structure?.drawings ?? []), ...currentEntryDrawing];
     const timeRemaining = (trade: DemoTrade, snapshot?: DemoContractSnapshot) => {
       const durationMs = Number(trade.duration_value) * (trade.duration_unit === "s" ? 1000 : 60_000);

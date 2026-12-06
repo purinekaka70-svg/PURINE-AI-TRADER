@@ -3,6 +3,7 @@ import type { IChartApi, IPrimitivePaneRenderer, IPrimitivePaneView, ISeriesApi,
 import type { ChartDrawing, DrawingAnchor } from "@/lib/chart/drawings";
 
 type Point = { x: number; y: number };
+const horizontalTools = new Set(["horizontal_line", "support_level", "resistance_level", "stop_level", "target_level"]);
 
 function hexAlpha(color: string, alpha: number) {
   const match = /^#([\da-f]{6})$/i.exec(color);
@@ -59,11 +60,15 @@ export class ChartDrawingPrimitive implements ISeriesPrimitive<Time> {
   setSelected(id: string | null) { this.selectedId = id; this.requestUpdate?.(); }
   setVisible(visible: boolean) { this.drawingsVisible = visible; this.requestUpdate?.(); }
 
-  private coords(anchor: DrawingAnchor): Point | null {
+  private coords(anchor: DrawingAnchor, horizontalOnly = false): Point | null {
     if (!this.chart || !this.series) return null;
     const x = this.chart.timeScale().timeToCoordinate(anchor.epoch as UTCTimestamp);
     const y = this.series.priceToCoordinate(anchor.price);
-    return x === null || y === null ? null : { x, y };
+    if (y === null) return null;
+    // Horizontal price levels span the pane and do not depend on their anchor
+    // time being inside the chart's currently loaded/visible time range.
+    if (horizontalOnly) return { x: x ?? 0, y };
+    return x === null ? null : { x, y };
   }
 
   findDrawingAt(point: Point) {
@@ -71,7 +76,7 @@ export class ChartDrawingPrimitive implements ISeriesPrimitive<Time> {
     const all = [...this.drawings, ...(this.preview ? [this.preview] : [])];
     for (const drawing of all.reverse()) {
       if (drawing.anchors.length < 1) continue;
-      const points = drawing.anchors.map(anchor => this.coords(anchor));
+      const points = drawing.anchors.map(anchor => this.coords(anchor, horizontalTools.has(drawing.tool)));
       if (points.some(value => value === null)) continue;
       const visiblePoints = points as Point[];
       if (visiblePoints.length === 1) {
@@ -99,7 +104,7 @@ export class ChartDrawingPrimitive implements ISeriesPrimitive<Time> {
     if (!this.drawingsVisible) return;
     const all = [...this.drawings, ...this.automaticDrawings, ...(this.preview ? [this.preview] : [])];
     for (const drawing of all) {
-      const points = drawing.anchors.map(anchor => this.coords(anchor));
+      const points = drawing.anchors.map(anchor => this.coords(anchor, horizontalTools.has(drawing.tool)));
       if (points.some(value => value === null)) continue;
       const automatic = this.automaticDrawings.includes(drawing);
       this.drawOne(ctx, drawing, points as Point[], width, height, drawing.id === this.selectedId && this.drawings.some(item => item.id === drawing.id), true, automatic ? this.automaticLabel(drawing.id) : undefined);

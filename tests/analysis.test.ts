@@ -657,6 +657,13 @@ test("chart series primitive maps drawing anchors, renders and supports hit test
   assert.equal(primitive.findDrawingAt({ x: 101, y: 95 }), "drawing-trend_line");
   primitive.setDrawings([samples.find(item => item.tool === "support_level")!]);
   assert.equal(primitive.findDrawingAt({ x: 240.1, y: 30 }), "drawing-support_level");
+  const offChartTimePrimitive = new ChartDrawingPrimitive();
+  offChartTimePrimitive.attached({ chart: { timeScale: () => ({ timeToCoordinate: () => null }) }, series, requestUpdate() {} } as never);
+  offChartTimePrimitive.setAutomaticDrawings([{ id: "scan-support", tool: "support_level", anchors: [{ epoch: 9999, price: 120 }], color: "#38c99a", width: 2, lineStyle: "solid", locked: true }]);
+  const offChartCalls: string[] = [];
+  const offChartContext = new Proxy({}, { get: (_target, key) => (..._args: unknown[]) => { offChartCalls.push(String(key)); return undefined; }, set: () => true }) as unknown as CanvasRenderingContext2D;
+  offChartTimePrimitive.draw(offChartContext, 600, 300);
+  assert.ok(offChartCalls.includes("stroke"), "horizontal scanner levels render even when their anchor timestamp is outside the loaded chart range");
 });
 
 test("saved drawings are user and market scoped, chart anchored, and only contextual for AI", () => {
@@ -924,8 +931,10 @@ test("Trade monitoring repeats verified scans and submits the selected stake dir
   assert.match(terminal, /REVIEW ENTRY/);
   assert.match(terminal, /intent: "purchase"/);
   assert.doesNotMatch(terminal, /confirmDemoPurchase|CONFIRM DEMO/);
-  assert.match(terminal, /scanResult\.structure\.expiresAt > Date\.now\(\) \/ 1000/);
+  assert.match(terminal, /entrySetup\.expiresAt > Date\.now\(\) \/ 1000/);
   assert.match(terminal, /const chartAutomaticDrawings = \[\.\.\.\(visibleScan\?\.structure\?\.drawings \?\? \[\]\), \.\.\.currentEntryDrawing\]/);
+  assert.match(terminal, /const visibleScan = scanResult\?\.symbol === symbol && scanResult\.timeframe === timeframe && scanResult\.structure \? scanResult : null/);
+  assert.match(terminal, /forecastEntryDrawing\?\.context\.startsWith\(`\$\{symbol\}\|\$\{timeframe\}\|`\)/);
   assert.match(terminal, /automaticDrawings=\{chartAutomaticDrawings\}/);
   assert.match(evaluation, /fetchDerivMultiTimeframeData/);
   assert.match(evaluation, /scanMarketStructure/);

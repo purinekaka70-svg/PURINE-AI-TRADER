@@ -501,6 +501,7 @@ test("AI annotation context filters to user levels and never marks them as verif
 });
 
 test("market scanner derives price levels and chart coordinates from verified candle observations", () => {
+  const terminal = readFileSync(join(process.cwd(), "src/components/dashboard/terminal.tsx"), "utf8");
   const { ticks, candles } = fixture();
   const analysis = analyzeMarketData({ ticks, candles });
   const scan = scanMarketStructure({ market: "R_100", timeframeSeconds: 60, ticks, candles, analysis, centralDirection: "WAIT", timeframeAligned: false });
@@ -514,6 +515,9 @@ test("market scanner derives price levels and chart coordinates from verified ca
   }
   assert.ok(["POTENTIAL", "APPROACHING", "CONFIRMATION_PENDING", "WAIT", "EXPIRED", "INVALIDATED"].includes(scan.setups.RISE.status));
   assert.ok(scan.findings.some(item => item.includes("support")));
+  assert.match(terminal, /scanner-forecast/);
+  assert.match(terminal, /Analysis details/);
+  assert.doesNotMatch(terminal, /scanner-stages/);
 });
 
 test("market scanner confirms bounded continuation entries when trend alignment is verified", () => {

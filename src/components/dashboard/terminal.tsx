@@ -555,7 +555,7 @@ export function DashboardTerminal({ userLabel, signOutAction, derivError, derivC
     setDemoBusy(true);
     setAutomationStatus("VALIDATING SIGNAL · DEMO");
     try {
-      const quoteResponse = await fetch("/api/deriv/demo/trades", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ intent: "quote", signalId, direction: automationDecisionRef.current, accountId, stake: Number(demoStake), durationMinutes: contractDurationMinutesRef.current }) });
+      const quoteResponse = await fetch("/api/deriv/demo/trades", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ intent: "quote", signalId, direction: automationDecisionRef.current, accountId, stake: Number(demoStake), durationMinutes: contractDurationMinutesRef.current, executionMode: "AUTOMATION" }) });
       const quote = await quoteResponse.json() as { error?: string; tradeId?: string; direction?: "RISE" | "FALL"; contractType?: "CALL" | "PUT"; stake?: number; payout?: number; currency?: string; durationMinutes?: number };
       if (!quoteResponse.ok || !quote.tradeId || !quote.direction || !quote.contractType || !quote.stake || !quote.payout || !quote.currency || !quote.durationMinutes) {
         setDemoError(quote.error ?? "Automation did not receive a complete Deriv proposal.");
@@ -621,8 +621,8 @@ export function DashboardTerminal({ userLabel, signOutAction, derivError, derivC
     setDemoBusy(true); setDemoError("");
     setSystemStatus({ state: "RISK_VALIDATION", updatedAt: new Date().toISOString(), market: requestedSymbol, detail: "Verifying Demo account, fresh signal, stake limits, and Deriv quote." });
     try {
-      const response = await fetch("/api/deriv/demo/trades", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ intent: "quote", signalId, direction, accountId: demoAccount.account_id, stake: requestedStake, durationMinutes: requestedDuration }) });
-      const result = await response.json() as { error?: string; tradeId?: string; direction?: "RISE" | "FALL"; contractType?: "CALL" | "PUT"; stake?: number; payout?: number; currency?: string; durationMinutes?: number; systemStatus?: CentralSystemStatus; marketMoved?: boolean; currentDirection?: "RISE" | "FALL"; contractId?: number };
+      const response = await fetch("/api/deriv/demo/trades", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ intent: "quote", signalId, direction, accountId: demoAccount.account_id, stake: requestedStake, durationMinutes: requestedDuration, executionMode: "MANUAL" }) });
+      const result = await response.json() as { error?: string; tradeId?: string; direction?: "RISE" | "FALL"; contractType?: "CALL" | "PUT"; stake?: number; payout?: number; currency?: string; durationMinutes?: number; systemStatus?: CentralSystemStatus; marketMoved?: boolean; currentDirection?: "RISE" | "FALL"; contractId?: number; calibration?: { calibrated: boolean; samples: number } };
       if (!response.ok) {
         setDemoError(result.error ?? "Demo order was rejected.");
         if (result.marketMoved) await scanMarket();
@@ -665,7 +665,7 @@ export function DashboardTerminal({ userLabel, signOutAction, derivError, derivC
     setSystemStatus({ state: "EXECUTING", updatedAt: new Date().toISOString(), market: demoProposal.symbol, detail: "Submitting the explicitly confirmed proposal to the verified Deriv Demo account." });
     try {
       const response = await fetch(`/api/deriv/demo/trades/${demoProposal.tradeId}/purchase`, { method: "POST", headers: { "content-type": "application/json" }, cache: "no-store", body: JSON.stringify({ manualConfirmation: true }) });
-      const result = await response.json() as { error?: string; contractId?: number; status?: string; systemStatus?: CentralSystemStatus; marketMoved?: boolean; currentDirection?: "RISE" | "FALL" | "WAIT" };
+      const result = await response.json() as { error?: string; contractId?: number; status?: string; systemStatus?: CentralSystemStatus; marketMoved?: boolean; currentDirection?: "RISE" | "FALL" | "WAIT"; calibration?: { calibrated: boolean; samples: number } };
       if (!response.ok) {
         setDemoError(result.error ?? "Deriv did not confirm a purchase. Check contract history before retrying.");
         if (result.marketMoved) {
@@ -678,7 +678,7 @@ export function DashboardTerminal({ userLabel, signOutAction, derivError, derivC
       if (result.systemStatus) setSystemStatus(result.systemStatus);
       setDemoProposal(null);
       dismissedProposalIdRef.current = null;
-      setDemoError(result.contractId ? `Deriv confirmed Demo contract #${result.contractId}.` : "Deriv purchase confirmation saved.");
+      setDemoError(result.contractId ? `Deriv confirmed Demo contract #${result.contractId}.${result.calibration?.calibrated === false ? ` Win probability remains uncalibrated (${result.calibration.samples} matured outcomes); this was a manual Demo entry.` : ""}` : "Deriv purchase confirmation saved.");
       await Promise.all([loadDemo(), loadAccount(demoProposal.accountId)]);
     } catch { setDemoError("Purchase response is uncertain. Do not submit again; reconcile the Demo statement."); await Promise.all([loadDemo(), loadAccount(demoProposal.accountId)]); }
     finally { setDemoBusy(false); }

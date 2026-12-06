@@ -31,7 +31,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   const userId = claims?.claims?.sub;
   if (authError || !userId) return NextResponse.json({ error: "Sign in required." }, { status: 401 });
   const { data: trade, error } = await supabase.from("deriv_demo_contracts")
-    .select("id,signal_id,account_id,market_symbol,direction,contract_type,currency,duration_ticks,duration_value,duration_unit,stake,proposal_id,ask_price,offered_payout,status,proposal_expires_at")
+    .select("id,signal_id,account_id,market_symbol,direction,contract_type,currency,duration_ticks,duration_value,duration_unit,stake,proposal_id,ask_price,offered_payout,status,proposal_expires_at,analysis_snapshot")
     .eq("id", parsed.data.id).eq("user_id", userId).maybeSingle();
   if (error || !trade) return NextResponse.json({ error: "Demo proposal not found." }, { status: 404 });
   if (trade.status !== "proposal_ready" || !trade.proposal_id || !trade.proposal_expires_at || new Date(trade.proposal_expires_at).getTime() <= Date.now()) {
@@ -52,7 +52,9 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   const tradeDirection = trade.direction as "RISE" | "FALL";
   const rate = rates[tradeDirection];
   const ev = rate.calibrated ? evaluateFixedPayoutExpectedValue({ probabilityLowerBound: rate.lowerBound95!, stake: Number(trade.ask_price), payout: Number(trade.offered_payout) }) : null;
-  if (!rate.calibrated || !ev?.positive) return NextResponse.json({ error: "The current proposal no longer has enough independent historical outcomes or positive conservative expected value at Deriv's payout. No purchase was sent." }, { status: 422 });
+  const analysisSnapshot = trade.analysis_snapshot && typeof trade.analysis_snapshot === "object" ? trade.analysis_snapshot as Record<string, unknown> : {};
+  const manualDemo = analysisSnapshot.execution_mode === "MANUAL";
+  if ((rate.calibrated && !ev?.positive) || (!rate.calibrated && !manualDemo)) return NextResponse.json({ error: rate.calibrated ? "The current proposal has negative conservative expected value at Deriv's payout. No purchase was sent." : "Historical outcomes are uncalibrated. Only a manually confirmed Demo entry can proceed; automatic purchase was not sent." }, { status: 422 });
   let authoritative;
   try { authoritative = await fetchAuthoritativeDerivDecision(trade.market_symbol, Number(signal.timeframe_seconds ?? 60), Number(signal.duration_minutes ?? 1)); }
   catch { return NextResponse.json({ error: "Fresh authoritative Deriv analysis is unavailable. No purchase was sent." }, { status: 502 }); }
@@ -92,7 +94,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
       await admin.rpc("mark_deriv_demo_purchase_state", { p_trade_id: trade.id, p_status: "purchase_unknown", p_error_code: "database_confirmation_failed", p_response: confirmation });
       return NextResponse.json({ error: "Deriv confirmed this Demo contract, but PURINE could not save it. Do not retry; reconcile the Deriv statement.", retryBlocked: true }, { status: 503 });
     }
-    return NextResponse.json({ tradeId: trade.id, contractId, status: "open", mode: "DEMO", stake: buyPrice, payout: Number.isFinite(payout) ? payout : Number(trade.offered_payout), currency: trade.currency, systemStatus: centralSystemStatus("MONITORING_CONTRACT", { market: trade.market_symbol, detail: `Deriv confirmed contract ${contractId}; contract monitoring is active.` }) }, { status: 201, headers: { "Cache-Control": "private, no-store" } });
+    return NextResponse.json({ tradeId: trade.id, contractId, status: "open", mode: "DEMO", stake: buyPrice, payout: Number.isFinite(payout) ? payout : Number(trade.offered_payout), currency: trade.currency, calibration: { calibrated: rate.calibrated, samples: rate.samples }, systemStatus: centralSystemStatus("MONITORING_CONTRACT", { market: trade.market_symbol, detail: rate.calibrated ? `Deriv confirmed contract ${contractId}; calibrated payout checks passed and monitoring is active.` : `Deriv confirmed Demo contract ${contractId}; historical probability is uncalibrated and monitoring is active.` }) }, { status: 201, headers: { "Cache-Control": "private, no-store" } });
   } catch (err) {
     const definiteRejection = err instanceof Error && /^buy:[A-Za-z0-9_]+$/.test(err.message);
     await admin.rpc("mark_deriv_demo_purchase_state", { p_trade_id: trade.id, p_status: definiteRejection ? "rejected" : "purchase_unknown", p_error_code: definiteRejection ? `deriv_${err.message.slice(4)}` : "buy_response_uncertain", p_response: definiteRejection ? { rejected: true, code: err.message.slice(4) } : {} });

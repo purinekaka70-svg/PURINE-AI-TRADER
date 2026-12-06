@@ -5,13 +5,14 @@ import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { DERIV_TOKEN_COOKIE, openDerivToken } from "@/lib/deriv/token-cookie";
 import { parseVerifiedDerivAccounts } from "@/lib/deriv/accounts";
-import { analyzeMarketData } from "@/lib/analysis/engine";
+import { fetchAuthoritativeDerivDecision } from "@/lib/analysis/authoritative-market";
+import { authorizeTradeDirection } from "@/lib/analysis/trade-authorization";
 import { closeDerivSocket, openDerivDemoSocket, openDerivPublicSocket, requestDerivMessage } from "@/lib/deriv/demo-ws";
 import { centralSystemStatus } from "@/lib/analysis/system-status";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
-const requestSchema = z.object({ intent: z.literal("quote"), signalId: z.string().uuid(), accountId: z.string().regex(/^[A-Za-z0-9_-]{2,64}$/), stake: z.number().finite().min(0.35).max(100000), durationMinutes: z.number().int().refine(value => [1, 2, 5, 10, 15].includes(value)).default(1) });
+const requestSchema = z.object({ intent: z.literal("quote"), signalId: z.string().uuid(), direction: z.enum(["RISE", "FALL"]), accountId: z.string().regex(/^[A-Za-z0-9_-]{2,64}$/), stake: z.number().finite().min(0.35).max(100000), durationMinutes: z.number().int().refine(value => [1, 2, 5, 10, 15].includes(value)).default(1) });
 const failures: Record<string, string> = {
   demo_trading_stopped: "Demo execution is disabled or stopped in risk settings.", demo_stake_exceeds_limit: "Stake exceeds the configured demo maximum.", account_not_verified_demo: "The selected account is not verified as a connected Demo account.", signal_not_found: "Signal not found.", signal_not_tradeable: "Only a fresh, low/moderate-risk RISE/FALL analysis can be executed.", signal_already_resolved: "This signal already has a measured outcome.", signal_stale: "Signal is stale. Wait for a new analysis.", signal_already_executed: "This signal already has an execution record. It will not be purchased again.", demo_max_open_reached: "Maximum open demo contracts reached.", demo_daily_trade_limit: "Maximum daily demo trades reached.", demo_daily_loss_limit: "Daily demo loss limit reached.", demo_consecutive_loss_limit: "Consecutive demo loss limit reached.", demo_loss_cooldown: "Demo trading cooldown after a loss is active.", demo_max_drawdown: "Maximum demo drawdown reached.", invalid_duration: "Contract duration is invalid.", contract_direction_mismatch: "Rise/Fall contract type did not match the analysis.", unfavorable_proposal: "Deriv's proposal does not offer a positive payout above stake.",
 };
@@ -70,10 +71,17 @@ export async function POST(request: Request) {
   const auth = encodedToken ? openDerivToken(encodedToken) : null;
   if (!auth || auth.subject !== userId) return NextResponse.json({ error: "Reconnect your Deriv account before placing a Demo order." }, { status: 401 });
 
-  const { data: signal, error: signalError } = await supabase.from("ai_signals").select("id,market_symbol,direction,evaluated_at,evaluated_epoch,entry_price,entry_observation_seq,risk_level,outcome,outcome_target_ticks,duration_minutes,data_verified").eq("id", parsed.data.signalId).eq("user_id", userId).maybeSingle();
+  const { data: signal, error: signalError } = await supabase.from("ai_signals").select("id,market_symbol,direction,evaluated_at,evaluated_epoch,entry_price,entry_observation_seq,risk_level,outcome,outcome_target_ticks,duration_minutes,timeframe_seconds,data_verified").eq("id", parsed.data.signalId).eq("user_id", userId).maybeSingle();
   if (signalError || !signal) return NextResponse.json({ error: "Signal not found." }, { status: 404 });
   if (Number(signal.duration_minutes) !== parsed.data.durationMinutes) return NextResponse.json({ error: "The selected contract duration does not match the freshly scanned forecast horizon. Scan again after choosing its duration." }, { status: 409 });
-  if (!signal.data_verified || signal.outcome || !["RISE", "FALL"].includes(signal.direction) || ["high", "unassessed"].includes(signal.risk_level) || Date.now() - new Date(signal.evaluated_at).getTime() > 45000) return NextResponse.json({ error: "Only a fresh, server-verified, unresolved, non-high-risk RISE/FALL signal can be executed." }, { status: 422 });
+  const signalAgeMs = Date.now() - new Date(signal.evaluated_at).getTime();
+  if (!signal.data_verified || signal.outcome || !["RISE", "FALL"].includes(signal.direction) || ["high", "unassessed"].includes(signal.risk_level) || signalAgeMs < -5000 || signalAgeMs > 45000) return NextResponse.json({ error: "Only a fresh, server-verified, unresolved, non-high-risk RISE/FALL signal can be executed." }, { status: 422 });
+  if (signal.direction !== parsed.data.direction) return NextResponse.json({ error: "Requested direction does not match the authoritative signal." }, { status: 422 });
+  let authoritative;
+  try { authoritative = await fetchAuthoritativeDerivDecision(signal.market_symbol, Number(signal.timeframe_seconds ?? 60)); }
+  catch { return NextResponse.json({ error: "Fresh authoritative Deriv analysis is unavailable. No quote was requested." }, { status: 502 }); }
+  const currentSetup = authoritative.decision.direction === "RISE" || authoritative.decision.direction === "FALL" ? authoritative.marketScan?.setups[authoritative.decision.direction] : null;
+  if (!authorizeTradeDirection({ decision: authoritative.decision.direction, requested: signal.direction, entryStatus: currentSetup?.status, fresh: signalAgeMs >= -5000 && signalAgeMs <= 45000 && Date.now() < new Date(authoritative.decision.expiresAt).getTime(), dataVerified: authoritative.decision.apiVerification === "VERIFIED", risk: authoritative.analysis.risk })) return NextResponse.json({ error: "Current verified analysis no longer confirms this direction and entry. Rescan before requesting a quote." }, { status: 422 });
 
   const accountsResponse = await fetch("https://api.derivws.com/trading/v1/options/accounts", { headers: { authorization: `Bearer ${auth.token}`, accept: "application/json" }, cache: "no-store", signal: AbortSignal.timeout(12000) });
   if (!accountsResponse.ok) return NextResponse.json({ error: "Deriv account verification failed. No order was sent." }, { status: 502 });
@@ -111,7 +119,7 @@ export async function POST(request: Request) {
   const latestTick = ticks.at(-1)!;
   const now = Math.floor(Date.now() / 1000);
   if (now - latestTick.epoch > 30 || now < latestTick.epoch - 10 || now - candles.at(-1)!.epoch > 180) return NextResponse.json({ error: "Deriv live ticks or candles are stale. No Demo order was sent." }, { status: 422 });
-  const analysis = analyzeMarketData({ ticks, candles });
+  const analysis = authoritative.analysis;
   if (analysis.direction !== signal.direction || analysis.risk === "high" || analysis.risk === "unassessed") return NextResponse.json({ error: "Current stored market evidence no longer confirms this signal. Wait for a new analysis." }, { status: 422 });
 
   const contractType = analysis.direction === "RISE" ? "CALL" : "PUT";

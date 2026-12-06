@@ -1,11 +1,12 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { analyzeAcrossTimeframes } from "@/lib/analysis/central-engine";
-import { createCentralDecision } from "@/lib/analysis/decision";
+import { analyzeAcrossTimeframes, readUserMarketAnnotations } from "@/lib/analysis/central-engine";
+import { createCentralDecision, requireConfirmedEntry } from "@/lib/analysis/decision";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { fetchDerivMultiTimeframeData } from "@/lib/deriv/public-market";
 import { centralSystemStatus } from "@/lib/analysis/system-status";
+import { evaluateSetupOutcome, scanMarketStructure, type EntrySetup } from "@/lib/analysis/market-scanner";
 
 export const dynamic = "force-dynamic";
 const payloadSchema = z.object({
@@ -55,17 +56,19 @@ export async function POST(request: Request) {
   historicalTicks.push(latest);
   const { analysis, timeframeAnalyses, timeframeConfirmation } = analyzeAcrossTimeframes({ ticks: marketData.ticks, candlesByTimeframe: marketData.candlesByTimeframe, primaryTimeframe: parsed.data.timeframe, historicalTicks });
   const strategyVersion = "central-engine-v2";
-  const [signalPerformanceResult, learningResult, riskResult] = await Promise.all([
+  const [signalPerformanceResult, learningResult, riskResult, annotationResult] = await Promise.all([
     supabase.rpc("get_signal_performance", { p_market_symbol: parsed.data.symbol }),
     supabase.rpc("get_strategy_learning_performance", { p_market_symbol: parsed.data.symbol }),
     supabase.from("deriv_demo_risk_settings").select("trading_enabled,emergency_stop,max_stake,daily_loss_limit,max_open_contracts").eq("user_id", subject).maybeSingle(),
+    supabase.from("chart_drawings").select("drawings").eq("user_id", subject).eq("market_symbol", parsed.data.symbol).maybeSingle(),
   ]);
   const signalPerformance = Array.isArray(signalPerformanceResult.data) ? signalPerformanceResult.data[0] : null;
   const learningRows = Array.isArray(learningResult.data) ? learningResult.data : [];
     const learned = learningRows.find((item: Record<string, unknown>) => item.market_symbol === parsed.data.symbol && item.timeframe_seconds === parsed.data.timeframe && item.strategy_version === strategyVersion) as Record<string, unknown> | undefined;
   const performanceAvailable = !signalPerformanceResult.error && !learningResult.error;
   const risk = riskResult.data;
-  const decision = createCentralDecision({
+  const userAnnotations = readUserMarketAnnotations(annotationResult.data?.drawings);
+  const provisionalDecision = createCentralDecision({
     analysis,
     market: parsed.data.symbol,
     timeframeSeconds: parsed.data.timeframe,
@@ -74,6 +77,7 @@ export async function POST(request: Request) {
     apiVerification: "VERIFIED",
     visualVerification: "NOT_SHARED",
     timeframeConfirmation,
+    userAnnotations,
     performance: {
       availability: performanceAvailable ? "VERIFIED" : "UNKNOWN",
       resolvedDirectionalSignals: Number(signalPerformance?.resolved_directional_signals ?? 0),
@@ -93,6 +97,10 @@ export async function POST(request: Request) {
       sessionLimits: "ENFORCED_BY_DERIV_DEMO_RISK_ENGINE",
     },
   });
+  const marketScan = scanMarketStructure({ market: parsed.data.symbol, timeframeSeconds: parsed.data.timeframe, ticks: marketData.ticks, candles, analysis, centralDirection: provisionalDecision.direction, timeframeAligned: timeframeConfirmation.status === "ALIGNED", analyzedTimeframes: timeframes.filter(period => (marketData.candlesByTimeframe[period]?.length ?? 0) > 0), now: latest.epoch });
+  const entrySetup = provisionalDecision.direction === "RISE" || provisionalDecision.direction === "FALL" ? marketScan?.setups[provisionalDecision.direction] ?? null : null;
+  const decision = requireConfirmedEntry(provisionalDecision, entrySetup);
+  const finalAnalysis = { ...analysis, direction: decision.direction, evidenceScore: decision.direction === "WAIT" ? 0 : analysis.evidenceScore, rejectionReasons: decision.rejectionReasons, explanation: decision.explanation };
   const row = {
     user_id: subject,
     market_symbol: parsed.data.symbol,
@@ -106,14 +114,14 @@ export async function POST(request: Request) {
     duration_minutes: parsed.data.durationMinutes,
     outcome_horizon_seconds: parsed.data.durationMinutes * 60,
     data_verified: true,
-    evidence_score: analysis.evidenceScore,
+    evidence_score: decision.direction === "WAIT" ? 0 : analysis.evidenceScore,
     confidence: null,
     confidence_kind: "uncalibrated",
     timeframe_seconds: parsed.data.timeframe,
     strategy_version: strategyVersion,
     risk_level: analysis.risk,
-    supporting_evidence: analysis.evidence,
-    rejection_reasons: analysis.rejectionReasons,
+    supporting_evidence: decision.supportingEvidence,
+    rejection_reasons: decision.rejectionReasons,
     invalidation_conditions: analysis.invalidation,
   };
   let { data, error } = await admin.from("ai_signals").upsert(row, { onConflict: "user_id,market_symbol,evaluated_epoch" }).select("id").maybeSingle();
@@ -122,6 +130,48 @@ export async function POST(request: Request) {
     ({ data, error } = await admin.from("ai_signals").upsert(legacyCompatibleRow, { onConflict: "user_id,market_symbol,evaluated_epoch" }).select("id").maybeSingle());
   }
   if (error) return NextResponse.json({ error: "Signal could not be saved. Apply the Supabase migrations and try again." }, { status: 503 });
+  if (marketScan) {
+    const { data: pendingScans, error: pendingError } = await admin.from("market_scans").select("id,scanned_at,rise_setup,fall_setup,setup_outcomes").eq("user_id", subject).eq("market_symbol", parsed.data.symbol).is("outcome_checked_at", null).lt("scanned_at", evaluatedAt).order("scanned_at", { ascending: true }).limit(80);
+    if (pendingError) return NextResponse.json({ error: "Prior scanner outcomes could not be updated. Apply the market scanner migration and retry." }, { status: 503 });
+    for (const prior of pendingScans ?? []) {
+      const priorEpoch = Math.floor(new Date(prior.scanned_at).getTime() / 1000);
+      const existing = prior.setup_outcomes && typeof prior.setup_outcomes === "object" ? prior.setup_outcomes as Record<string, { entryReached?: boolean; outcome?: string | null }> : {};
+      const outcomes: Record<string, unknown> = { ...existing };
+      let didUpdate = false;
+      for (const key of ["RISE", "FALL"] as const) {
+        const rawSetup = key === "RISE" ? prior.rise_setup : prior.fall_setup;
+        if (!rawSetup || typeof rawSetup !== "object") continue;
+        const result = evaluateSetupOutcome(rawSetup as EntrySetup, marketData.ticks, priorEpoch, existing[key]?.entryReached === true);
+        if (result) { outcomes[key] = result; didUpdate = true; }
+      }
+      if (!didUpdate) continue;
+      const riseOutcome = outcomes.RISE as { entryReached?: boolean; outcome?: string | null } | undefined;
+      const fallOutcome = outcomes.FALL as { entryReached?: boolean; outcome?: string | null } | undefined;
+      const completed = Boolean(riseOutcome?.outcome && fallOutcome?.outcome);
+      const resolvedOutcome = riseOutcome?.outcome ?? fallOutcome?.outcome ?? null;
+      const { error: updateError } = await admin.from("market_scans").update({
+        setup_outcomes: outcomes,
+        entry_reached: Boolean(riseOutcome?.entryReached || fallOutcome?.entryReached),
+        subsequent_price: latest.quote,
+        setup_outcome: resolvedOutcome,
+        outcome_checked_at: completed ? evaluatedAt : null,
+      }).eq("id", prior.id).eq("user_id", subject);
+      if (updateError) return NextResponse.json({ error: "Verified scanner outcomes could not be saved." }, { status: 503 });
+    }
+    const { error: scanSaveError } = await admin.from("market_scans").insert({
+      user_id: subject, market_symbol: parsed.data.symbol, market_name: parsed.data.marketName,
+      timeframe_seconds: parsed.data.timeframe, duration_minutes: parsed.data.durationMinutes, scanned_at: evaluatedAt, current_price: latest.quote,
+      tick_count: marketScan.tickCount, candle_count: marketScan.candleCount, analyzed_timeframes: marketScan.analyzedTimeframes,
+      trend: marketScan.trend, structure: marketScan.structure, momentum: marketScan.momentum,
+      approaching_level: marketScan.approachingLevel, breakout: marketScan.breakout, reversal: marketScan.reversal,
+      decision_direction: decision.direction, risk_level: analysis.risk, evidence_score: decision.direction === "WAIT" ? 0 : analysis.evidenceScore, explanation: decision.explanation,
+      support_levels: marketScan.support, resistance_levels: marketScan.resistance,
+      rise_setup: marketScan.setups.RISE, fall_setup: marketScan.setups.FALL,
+      drawings: marketScan.drawings, findings: marketScan.findings, signal_id: data?.id ?? null,
+      setup_outcomes: {}, data_verified: true,
+    });
+    if (scanSaveError) return NextResponse.json({ error: "The verified scan could not be recorded. Apply the market scanner migration and retry." }, { status: 503 });
+  }
   const riskEvents = [
     analysis.anomalyZ !== null && Math.abs(analysis.anomalyZ) >= 3 ? { eventType: "tick_return_outlier", severity: Math.abs(analysis.anomalyZ) >= 6 ? "critical" : "warning", details: { anomaly_z: Number(analysis.anomalyZ.toFixed(3)), observed_epoch: latest.epoch } } : null,
     analysis.volatilityRatio !== null && analysis.volatilityRatio >= 2.5 ? { eventType: "volatility_expansion", severity: "warning", details: { recent_to_baseline_ratio: Number(analysis.volatilityRatio.toFixed(3)), observed_epoch: latest.epoch } } : null,
@@ -131,5 +181,5 @@ export async function POST(request: Request) {
     const { data: recent } = await admin.from("risk_events").select("id").eq("user_id", subject).eq("market_symbol", parsed.data.symbol).eq("event_type", event.eventType).gte("created_at", since).limit(1);
     if (!recent?.length) await admin.from("risk_events").insert({ user_id: subject, market_symbol: parsed.data.symbol, severity: event.severity, event_type: event.eventType, details: event.details });
   }
-  return NextResponse.json({ analysis, decision, systemStatus: centralSystemStatus(decision.direction === "WAIT" ? "WAITING_FOR_OPPORTUNITY" : "OPPORTUNITY_DETECTED", { market: parsed.data.symbol, detail: decision.direction === "WAIT" ? decision.explanation : "A verified directional setup passed market and timeframe checks; execution still requires risk validation." }), timeframeAnalyses: timeframeAnalyses.map(item => ({ timeframeSeconds: item.timeframeSeconds, ema9: item.analysis.emaFast, ema21: item.analysis.emaSlow, ema50: item.analysis.ema50, macd: item.analysis.macd, macdSignal: item.analysis.macdSignal, structure: item.analysis.structure })), timeframeConfirmation, signalRecorded: Boolean(data?.id), signalId: data?.id ?? null }, { headers: { "Cache-Control": "private, no-store" } });
+  return NextResponse.json({ analysis: finalAnalysis, decision, marketScan, systemStatus: centralSystemStatus(decision.direction === "WAIT" ? "WAITING_FOR_OPPORTUNITY" : "OPPORTUNITY_DETECTED", { market: parsed.data.symbol, detail: decision.direction === "WAIT" ? decision.explanation : "A verified directional setup passed market and timeframe checks; execution still requires risk validation." }), timeframeAnalyses: timeframeAnalyses.map(item => ({ timeframeSeconds: item.timeframeSeconds, ema9: item.analysis.emaFast, ema21: item.analysis.emaSlow, ema50: item.analysis.ema50, macd: item.analysis.macd, macdSignal: item.analysis.macdSignal, structure: item.analysis.structure })), timeframeConfirmation, signalRecorded: Boolean(data?.id), signalId: data?.id ?? null }, { headers: { "Cache-Control": "private, no-store" } });
 }

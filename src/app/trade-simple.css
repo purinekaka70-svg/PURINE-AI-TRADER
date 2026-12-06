@@ -45,3 +45,48 @@
 .trade-close-activity{justify-self:start;margin-top:5px}
 @media(min-width:761px){.trade-content{display:flex;flex-direction:column;overflow:visible}.trade-workspace-grid{min-height:0}.trade-chart-panel{min-height:0}.trade-chart-panel .candle-chart-wrap{min-height:0;flex:1}.trade-chart-panel .candlestick-chart{height:clamp(430px,68vh,760px);min-height:430px}.trade-order-panel{height:max-content;max-height:calc(100dvh - 92px);overflow:auto}.trade-content>.terminal-footer{padding:2px 4px}}
 @media(max-width:760px){.trade-order-panel{position:static;max-height:none}.trade-chart-panel .candlestick-chart{height:clamp(300px,48vh,520px);min-height:300px}.trade-extra-summary,.trade-tools-drawer>summary,.trade-contracts-panel>summary{min-height:44px}}
+
+/* Chart-first Trade workspace based on the supplied reference. */
+@media(min-width:761px){
+  .trade-shell{min-height:100dvh;align-items:stretch}
+  .trade-sidebar{position:sticky;top:0;width:100px;height:100dvh;min-height:0;padding:24px 7px 12px;align-self:flex-start}
+  .trade-sidebar .terminal-brand{justify-content:center;margin:0 0 28px;padding:0}
+  .trade-sidebar .terminal-brand>b{display:none}
+  .trade-sidebar .brand-emblem{width:44px;height:44px}
+  .trade-nav{gap:10px}
+  .trade-nav .terminal-nav{height:68px;margin:0;padding:7px 2px;display:flex;flex-direction:column;justify-content:center;gap:6px;text-align:center;font-size:9px}
+  .trade-nav .terminal-nav svg{width:20px;height:20px;flex:none}
+  .trade-sidebar-bottom>div,.trade-sidebar-bottom form button{height:auto;min-height:42px;padding:6px 3px;justify-content:center;text-align:center;font-size:8px;line-height:1.4}
+  .trade-main{height:auto;min-height:100dvh;overflow:visible}
+  .trade-header{position:sticky;top:0;z-index:30;height:68px;flex:0 0 68px;padding:0 22px;background:#10151d}
+  .trade-header-market{flex:1;min-width:220px}
+  .trade-market-select select{max-width:min(50vw,560px);font-size:15px}
+  .trade-account-summary{min-width:230px;max-width:300px}
+  .trade-content{width:100%;max-width:none;min-height:0;margin:0;padding:8px 12px 24px;display:flex;flex-direction:column;gap:12px;overflow:visible}
+  .trade-workspace-grid{width:100%;min-height:calc(100dvh - 72px);grid-template-columns:minmax(0,1fr) minmax(350px,22vw);align-items:stretch;gap:10px}
+  .trade-chart-panel{height:calc(100dvh - 72px);min-height:660px;padding:8px 10px;display:flex;flex-direction:column}
+  .trade-chart-panel>.terminal-panel-head{flex:0 0 auto;min-height:28px}
+  .trade-chart-panel>.terminal-panel-head>div:first-child{display:none}
+  .trade-chart-panel .candle-chart-wrap{flex:1 1 auto;width:100%;height:0;min-height:0;margin:6px 0 4px;display:flex;flex-direction:column}
+  .trade-chart-panel .candle-chart-toolbar{flex:0 0 auto}
+  .trade-chart-panel .candlestick-chart{width:100%;height:0;min-height:0;flex:1 1 auto}
+  .trade-chart-panel .candle-chart-credit{flex:0 0 auto}
+  .trade-chart-foot{flex:0 0 24px}
+  .trade-order-panel{position:sticky;top:78px;height:calc(100dvh - 88px);max-height:calc(100dvh - 88px);min-height:0;overflow:auto;align-self:start;padding:14px;gap:10px}
+  .trade-order-fields{grid-template-columns:1fr 1fr;gap:8px}
+  .trade-field input,.trade-field select{height:40px}
+  .trade-ai-decision{padding:11px}
+  .trade-direction-buttons button{min-height:44px}
+}
+@media(min-width:761px) and (max-width:1180px){
+  .trade-sidebar{width:82px}
+  .trade-workspace-grid{grid-template-columns:minmax(0,1fr) minmax(320px,34vw)}
+  .trade-content{padding-inline:8px}
+  .trade-order-panel{padding:10px}
+}
+@media(max-width:760px){
+  .trade-content{padding:8px}
+  .trade-chart-panel .candlestick-chart{height:clamp(360px,62vh,620px);min-height:360px}
+  .trade-chart-panel .candle-chart-wrap{margin:7px 0}
+  .trade-workspace-grid{gap:9px}
+}

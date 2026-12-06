@@ -100,7 +100,9 @@ export function analyzeMarketData(input: { ticks: TickObservation[]; candles: Ca
   if(reasons.length)rejectionReasons.push(...reasons);
   const confirmed=reasons.length===0, direction:Direction=confirmed?(signs[0]>0?"RISE":"FALL"):"WAIT";
   const risk:Analysis["risk"]=ticks.length<40||candles.length<30?"unassessed":(volatilityRatio!==null&&volatilityRatio>=2||Math.abs(anomalyZ??0)>=2.5|| (atrPct??0)>.6)?"high":reasons.length?"moderate":"low";
-  const score=Math.min(90, evidence.length*12+(aligned?18:0)+(structure!=="range / mixed"&&structure!=="insufficient history"?12:0));
+  // This is an uncalibrated technical score, and only directional when all
+  // entry rules pass. Generic observations must never make WAIT look strong.
+  const score=confirmed?Math.min(90, evidence.length*12+(aligned?18:0)+(structure!=="range / mixed"&&structure!=="insufficient history"?12:0)):0;
   return {direction,risk,evidenceScore:score,trendBps,momentumBps,volatilityBps,volatilityRatio,anomalyZ,support:quotes.length>=40?Math.min(...quotes.slice(-40)):null,resistance:quotes.length>=40?Math.max(...quotes.slice(-40)):null,evidence,rejectionReasons,invalidation:confirmed?[`Reassess if price closes back through the latest ${direction==="RISE"?"higher-high":"lower-low"} structure.`,`Reassess if EMA(9) crosses EMA(21) against ${direction.toLowerCase()} direction.`]:[],emaFast,emaSlow,ema50,macd,macdSignal,bollingerPosition,trendStrength,falseBreakout,rsi14,atrPct,structure,candlePattern,candleCount:candles.length,tickActivity:ticks.length>=2?(ticks.at(-1)!.epoch-ticks[0].epoch)/Math.max(1,ticks.length-1):null,historicalHourBps,historicalDayBps,explanation:confirmed?`A rule-based ${direction.toLowerCase()} setup meets the current tick, candle trend, and structure checks. This is an uncalibrated observation, not a probability.`:`WAIT because ${reasons.join(" ")}`,monitorNext:"Wait for the next candle close and re-evaluate; no order is placed."};
 }
 export function analyzeTicks(quotes:number[],config:RuleConfig=DEFAULT_RULE_CONFIG):Analysis {

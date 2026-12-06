@@ -1,0 +1,188 @@
+import type { CanvasRenderingTarget2D } from "fancy-canvas";
+import type { IChartApi, IPrimitivePaneRenderer, IPrimitivePaneView, ISeriesApi, ISeriesPrimitive, PrimitiveHoveredItem, Time, UTCTimestamp } from "lightweight-charts";
+import type { ChartDrawing, DrawingAnchor } from "@/lib/chart/drawings";
+
+type Point = { x: number; y: number };
+
+function hexAlpha(color: string, alpha: number) {
+  const match = /^#([\da-f]{6})$/i.exec(color);
+  if (!match) return `rgba(214,181,104,${alpha})`;
+  const value = Number.parseInt(match[1], 16);
+  return `rgba(${value >> 16},${(value >> 8) & 255},${value & 255},${alpha})`;
+}
+
+function pointDistance(p: Point, a: Point, b: Point) {
+  const dx = b.x - a.x, dy = b.y - a.y, length = dx * dx + dy * dy;
+  const t = length ? Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / length)) : 0;
+  return Math.hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy));
+}
+
+class DrawingRenderer implements IPrimitivePaneRenderer {
+  private readonly owner: ChartDrawingPrimitive;
+  constructor(owner: ChartDrawingPrimitive) { this.owner = owner; }
+  draw(target: CanvasRenderingTarget2D) {
+    target.useMediaCoordinateSpace(({ context, mediaSize }) => this.owner.draw(context, mediaSize.width, mediaSize.height));
+  }
+}
+
+class DrawingView implements IPrimitivePaneView {
+  private readonly rendererInstance: DrawingRenderer;
+  constructor(rendererInstance: DrawingRenderer) { this.rendererInstance = rendererInstance; }
+  zOrder() { return "top" as const; }
+  renderer() { return this.rendererInstance; }
+}
+
+/** Draws chart-anchored objects inside Lightweight Charts' own pane canvas. */
+export class ChartDrawingPrimitive implements ISeriesPrimitive<Time> {
+  private chart: IChartApi | null = null;
+  private series: ISeriesApi<"Candlestick"> | null = null;
+  private requestUpdate: (() => void) | null = null;
+  private drawings: ChartDrawing[] = [];
+  private automaticDrawings: ChartDrawing[] = [];
+  private preview: ChartDrawing | null = null;
+  private selectedId: string | null = null;
+  private drawingsVisible = true;
+  private readonly rendererInstance = new DrawingRenderer(this);
+  private readonly view = new DrawingView(this.rendererInstance);
+
+  attached(parameter: Parameters<NonNullable<ISeriesPrimitive<Time>["attached"]>>[0]) {
+    this.chart = parameter.chart;
+    this.series = parameter.series as ISeriesApi<"Candlestick">;
+    this.requestUpdate = parameter.requestUpdate;
+  }
+  detached() { this.chart = null; this.series = null; this.requestUpdate = null; }
+  updateAllViews() {}
+  paneViews(): readonly IPrimitivePaneView[] { return [this.view]; }
+  setDrawings(drawings: ChartDrawing[]) { this.drawings = drawings; this.requestUpdate?.(); }
+  setAutomaticDrawings(drawings: ChartDrawing[]) { this.automaticDrawings = drawings; this.requestUpdate?.(); }
+  setPreview(preview: ChartDrawing | null) { this.preview = preview; this.requestUpdate?.(); }
+  setSelected(id: string | null) { this.selectedId = id; this.requestUpdate?.(); }
+  setVisible(visible: boolean) { this.drawingsVisible = visible; this.requestUpdate?.(); }
+
+  private coords(anchor: DrawingAnchor): Point | null {
+    if (!this.chart || !this.series) return null;
+    const x = this.chart.timeScale().timeToCoordinate(anchor.epoch as UTCTimestamp);
+    const y = this.series.priceToCoordinate(anchor.price);
+    return x === null || y === null ? null : { x, y };
+  }
+
+  findDrawingAt(point: Point) {
+    if (!this.drawingsVisible) return null;
+    const all = [...this.drawings, ...(this.preview ? [this.preview] : [])];
+    for (const drawing of all.reverse()) {
+      if (drawing.anchors.length < 1) continue;
+      const points = drawing.anchors.map(anchor => this.coords(anchor));
+      if (points.some(value => value === null)) continue;
+      const visiblePoints = points as Point[];
+      if (visiblePoints.length === 1) {
+        const horizontal = ["horizontal_line", "horizontal_ray", "support_level", "resistance_level", "stop_level", "target_level"].includes(drawing.tool);
+        const distance = horizontal ? Math.abs(point.y - visiblePoints[0].y) : Math.abs(point.x - visiblePoints[0].x);
+        if (distance <= 9) return drawing.id;
+      } else {
+        const a = visiblePoints[0], b = visiblePoints[1];
+        const left = Math.min(a.x, b.x) - 8, right = Math.max(a.x, b.x) + 8;
+        const top = Math.min(a.y, b.y) - 8, bottom = Math.max(a.y, b.y) + 8;
+        const nearLine = pointDistance(point, a, b) <= 8;
+        const inBounds = point.x >= left && point.x <= right && point.y >= top && point.y <= bottom;
+        if (nearLine || inBounds) return drawing.id;
+      }
+    }
+    return null;
+  }
+
+  hitTest(x: number, y: number): PrimitiveHoveredItem | null {
+    const id = this.findDrawingAt({ x, y });
+    return id ? { externalId: id, cursorStyle: "pointer", zOrder: "top" } : null;
+  }
+
+  draw(ctx: CanvasRenderingContext2D, width: number, height: number) {
+    if (!this.drawingsVisible) return;
+    const all = [...this.drawings, ...this.automaticDrawings, ...(this.preview ? [this.preview] : [])];
+    for (const drawing of all) {
+      const points = drawing.anchors.map(anchor => this.coords(anchor));
+      if (points.some(value => value === null)) continue;
+      this.drawOne(ctx, drawing, points as Point[], width, height, drawing.id === this.selectedId && this.drawings.some(item => item.id === drawing.id));
+    }
+  }
+
+  private drawOne(ctx: CanvasRenderingContext2D, drawing: ChartDrawing, points: Point[], width: number, height: number, selected: boolean) {
+    if (!points.length) return;
+    const [a, b, c] = points;
+    const { tool, color, lineStyle } = drawing;
+    ctx.save();
+    ctx.strokeStyle = color; ctx.fillStyle = hexAlpha(color, 0.14); ctx.lineWidth = drawing.width;
+    ctx.setLineDash(lineStyle === "dashed" ? [8, 5] : lineStyle === "dotted" ? [2, 4] : []);
+    ctx.lineCap = "round"; ctx.lineJoin = "round";
+    const line = (p1: Point, p2: Point) => { ctx.beginPath(); ctx.moveTo(p1.x, p1.y); ctx.lineTo(p2.x, p2.y); ctx.stroke(); };
+    const rect = (p1: Point, p2: Point, fill = false) => {
+      const x = Math.min(p1.x, p2.x), y = Math.min(p1.y, p2.y), w = Math.abs(p2.x - p1.x), h = Math.abs(p2.y - p1.y);
+      ctx.beginPath(); ctx.rect(x, y, w, h); if (fill) ctx.fill(); ctx.stroke();
+    };
+    const arrow = (from: Point, to: Point) => {
+      line(from, to);
+      const angle = Math.atan2(to.y - from.y, to.x - from.x), size = 9 + drawing.width;
+      line(to, { x: to.x - size * Math.cos(angle - Math.PI / 6), y: to.y - size * Math.sin(angle - Math.PI / 6) });
+      line(to, { x: to.x - size * Math.cos(angle + Math.PI / 6), y: to.y - size * Math.sin(angle + Math.PI / 6) });
+    };
+    const label = (text: string, x: number, y: number) => {
+      ctx.save(); ctx.setLineDash([]); ctx.font = "11px sans-serif"; ctx.fillStyle = color;
+      ctx.fillText(text, Math.max(4, Math.min(width - 150, x + 6)), Math.max(14, Math.min(height - 4, y - 6))); ctx.restore();
+    };
+
+    if (["horizontal_line", "support_level", "resistance_level", "stop_level", "target_level"].includes(tool)) {
+      line({ x: 0, y: a.y }, { x: width, y: a.y });
+      if (tool !== "horizontal_line") label(tool.replaceAll("_", " ").toUpperCase(), 8, a.y);
+    } else if (tool === "vertical_line") line({ x: a.x, y: 0 }, { x: a.x, y: height });
+    else if (tool === "horizontal_ray") line(a, { x: width, y: a.y });
+    else if (points.length >= 2 && ["trend_line", "ray", "extended_line", "arrow"].includes(tool)) {
+      if (tool === "arrow") arrow(a, b);
+      else if (tool === "trend_line") line(a, b);
+      else {
+        const dx = b.x - a.x, dy = b.y - a.y;
+        if (Math.abs(dx) > 0.01) {
+          const yAt = (x: number) => a.y + ((x - a.x) / dx) * dy;
+          const fromX = tool === "ray" ? a.x : 0;
+          const startX = tool === "extended_line" ? 0 : fromX;
+          line({ x: startX, y: yAt(startX) }, { x: width, y: yAt(width) });
+        }
+      }
+    } else if (points.length >= 2 && ["rectangle", "horizontal_zone", "entry_zone", "price_range", "price_time_range", "date_range"].includes(tool)) {
+      if (tool === "date_range") {
+        ctx.beginPath(); ctx.rect(Math.min(a.x, b.x), 0, Math.abs(b.x - a.x), height); ctx.fill(); ctx.stroke();
+      } else if (tool === "price_range") {
+        rect(a, b, true);
+        const delta = drawing.anchors[1].price - drawing.anchors[0].price;
+        const percent = drawing.anchors[0].price ? delta / drawing.anchors[0].price * 100 : 0;
+        label(`${delta >= 0 ? "+" : ""}${delta.toFixed(4)} (${percent >= 0 ? "+" : ""}${percent.toFixed(2)}%)`, b.x, b.y);
+      } else rect(a, b, true);
+      if (["entry_zone", "horizontal_zone"].includes(tool)) label(tool.replaceAll("_", " ").toUpperCase(), Math.min(a.x, b.x), Math.min(a.y, b.y));
+      if (tool === "price_time_range") label(`${Math.abs(drawing.anchors[1].epoch - drawing.anchors[0].epoch)}s · Δ ${Math.abs(drawing.anchors[1].price - drawing.anchors[0].price).toFixed(4)}`, b.x, b.y);
+      if (tool === "date_range") label(`${Math.abs(drawing.anchors[1].epoch - drawing.anchors[0].epoch)}s`, Math.min(a.x, b.x), 20);
+    } else if (points.length >= 2 && ["circle", "ellipse"].includes(tool)) {
+      const rx = Math.max(1, Math.abs(b.x - a.x) / 2), ry = Math.max(1, Math.abs(b.y - a.y) / 2);
+      ctx.beginPath(); ctx.ellipse((a.x + b.x) / 2, (a.y + b.y) / 2, tool === "circle" ? Math.max(rx, ry) : rx, tool === "circle" ? Math.max(rx, ry) : ry, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    } else if (points.length >= 2 && tool === "ruler") {
+      line(a, b); label(`Δ ${Math.abs(drawing.anchors[1].price - drawing.anchors[0].price).toFixed(4)} · ${Math.abs(drawing.anchors[1].epoch - drawing.anchors[0].epoch)}s`, b.x, b.y);
+    } else if (points.length >= 3 && tool === "triangle") {
+      ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.lineTo(c.x, c.y); ctx.closePath(); ctx.fill(); ctx.stroke();
+    } else if (points.length >= 3 && ["trend_channel", "parallel_channel"].includes(tool)) {
+      const dx = b.x - a.x, dy = b.y - a.y, len = Math.hypot(dx, dy) || 1;
+      const ox = c.x - a.x, oy = c.y - a.y, projection = (ox * dx + oy * dy) / (len * len);
+      const offset = { x: c.x - (a.x + projection * dx), y: c.y - (a.y + projection * dy) };
+      line(a, b); line({ x: a.x + offset.x, y: a.y + offset.y }, { x: b.x + offset.x, y: b.y + offset.y });
+      line(a, { x: a.x + offset.x, y: a.y + offset.y }); line(b, { x: b.x + offset.x, y: b.y + offset.y });
+    } else if (points.length >= 3 && ["long_position", "short_position"].includes(tool)) {
+      const entry = a.y, stop = b.y, target = c.y, left = Math.min(a.x, b.x, c.x), right = Math.max(a.x, b.x, c.x);
+      const profitColor = tool === "long_position" ? "#28bd83" : "#e35b5b", lossColor = tool === "long_position" ? "#e35b5b" : "#28bd83";
+      ctx.fillStyle = hexAlpha(profitColor, 0.17); ctx.fillRect(left, Math.min(entry, target), Math.max(12, right - left), Math.abs(target - entry));
+      ctx.fillStyle = hexAlpha(lossColor, 0.17); ctx.fillRect(left, Math.min(entry, stop), Math.max(12, right - left), Math.abs(stop - entry));
+      ctx.strokeStyle = color; line({ x: left, y: entry }, { x: right, y: entry }); line({ x: left, y: stop }, { x: right, y: stop }); line({ x: left, y: target }, { x: right, y: target });
+      label(tool === "long_position" ? "LONG POSITION" : "SHORT POSITION", left, Math.min(entry, stop, target));
+    }
+
+    if (selected) for (const point of points) {
+      ctx.setLineDash([]); ctx.beginPath(); ctx.arc(point.x, point.y, 4, 0, Math.PI * 2); ctx.fillStyle = "#fff"; ctx.fill(); ctx.strokeStyle = color; ctx.stroke();
+    }
+    ctx.restore();
+  }
+}

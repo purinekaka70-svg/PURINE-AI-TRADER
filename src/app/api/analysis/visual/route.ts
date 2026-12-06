@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { createClient } from "@/lib/supabase/server";
-import { analyzeAcrossTimeframes } from "@/lib/analysis/central-engine";
+import { analyzeAcrossTimeframes, readUserMarketAnnotations } from "@/lib/analysis/central-engine";
 import { createCentralDecision } from "@/lib/analysis/decision";
 import { verifyVisualMarket } from "@/lib/analysis/visual-verification";
 import { fetchDerivMultiTimeframeData } from "@/lib/deriv/public-market";
@@ -116,22 +116,25 @@ export async function POST(request: Request) {
     apiDirection: analysis.direction,
   });
   const strategyVersion = "central-engine-v2";
-  const [signalPerformanceResult, learningResult, riskResult] = await Promise.all([
+  const [signalPerformanceResult, learningResult, riskResult, annotationResult] = await Promise.all([
     supabase.rpc("get_signal_performance", { p_market_symbol: expectedSymbol }),
     supabase.rpc("get_strategy_learning_performance", { p_market_symbol: expectedSymbol }),
     supabase.from("deriv_demo_risk_settings").select("trading_enabled,emergency_stop,max_stake,daily_loss_limit,max_open_contracts").eq("user_id", userId).maybeSingle(),
+    supabase.from("chart_drawings").select("drawings").eq("user_id", userId).eq("market_symbol", expectedSymbol).maybeSingle(),
   ]);
   const signalPerformance = Array.isArray(signalPerformanceResult.data) ? signalPerformanceResult.data[0] : null;
   const learningRows = Array.isArray(learningResult.data) ? learningResult.data : [];
   const learned = learningRows.find((item: Record<string, unknown>) => item.market_symbol === expectedSymbol && item.timeframe_seconds === expectedTimeframe && item.strategy_version === strategyVersion) as Record<string, unknown> | undefined;
   const performanceAvailable = !signalPerformanceResult.error && !learningResult.error;
   const risk = riskResult.data;
+  const userAnnotations = readUserMarketAnnotations(annotationResult.data?.drawings);
   const observedAt = new Date();
   const decision = createCentralDecision({
     analysis, market: expectedSymbol, timeframeSeconds: expectedTimeframe,
     evaluatedAt: observedAt.toISOString(), expiresAt: new Date(observedAt.getTime() + 40_000).toISOString(),
     apiVerification: verified.apiVerification, visualVerification: verified.visualVerification, verificationReasons: verified.reasons,
     timeframeConfirmation: central.timeframeConfirmation,
+    userAnnotations,
     performance: {
       availability: performanceAvailable ? "VERIFIED" : "UNKNOWN",
       resolvedDirectionalSignals: Number(signalPerformance?.resolved_directional_signals ?? 0),

@@ -7,6 +7,8 @@ import { DERIV_TOKEN_COOKIE, openDerivToken } from "@/lib/deriv/token-cookie";
 import { parseVerifiedDerivAccounts } from "@/lib/deriv/accounts";
 import { closeDerivSocket, openDerivDemoSocket, requestDerivMessage } from "@/lib/deriv/demo-ws";
 import { centralSystemStatus } from "@/lib/analysis/system-status";
+import { fetchAuthoritativeDerivDecision } from "@/lib/analysis/authoritative-market";
+import { authorizeTradeDirection } from "@/lib/analysis/trade-authorization";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -15,6 +17,9 @@ function object(value: unknown): Record<string, unknown> | null { return value &
 
 export async function POST(request: Request, context: { params: Promise<{ id: string }> }) {
   if (request.headers.get("origin") !== new URL(request.url).origin) return NextResponse.json({ error: "Invalid request origin." }, { status: 403 });
+  let confirmation: unknown;
+  try { confirmation = await request.json(); } catch { return NextResponse.json({ error: "Explicit manual purchase confirmation is required." }, { status: 400 }); }
+  if (!confirmation || typeof confirmation !== "object" || (confirmation as { manualConfirmation?: unknown }).manualConfirmation !== true) return NextResponse.json({ error: "Explicit manual purchase confirmation is required." }, { status: 403 });
   const { id: rawId } = await context.params;
   const parsed = paramsSchema.safeParse({ id: rawId });
   if (!parsed.success) return NextResponse.json({ error: "Invalid Demo proposal." }, { status: 400 });
@@ -23,12 +28,21 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   const userId = claims?.claims?.sub;
   if (authError || !userId) return NextResponse.json({ error: "Sign in required." }, { status: 401 });
   const { data: trade, error } = await supabase.from("deriv_demo_contracts")
-    .select("id,account_id,market_symbol,contract_type,currency,duration_ticks,stake,proposal_id,ask_price,offered_payout,status,proposal_expires_at")
+    .select("id,signal_id,account_id,market_symbol,direction,contract_type,currency,duration_ticks,duration_value,duration_unit,stake,proposal_id,ask_price,offered_payout,status,proposal_expires_at")
     .eq("id", parsed.data.id).eq("user_id", userId).maybeSingle();
   if (error || !trade) return NextResponse.json({ error: "Demo proposal not found." }, { status: 404 });
   if (trade.status !== "proposal_ready" || !trade.proposal_id || !trade.proposal_expires_at || new Date(trade.proposal_expires_at).getTime() <= Date.now()) {
     return NextResponse.json({ error: "This proposal is expired or already submitted. Request a fresh quote; do not retry an uncertain purchase." }, { status: 409 });
   }
+  const { data: signal } = await supabase.from("ai_signals").select("id,direction,evaluated_at,timeframe_seconds,duration_minutes,data_verified,outcome").eq("id", trade.signal_id).eq("user_id", userId).maybeSingle();
+  const signalAgeMs = signal ? Date.now() - new Date(signal.evaluated_at).getTime() : Number.POSITIVE_INFINITY;
+  if (!signal || !signal.data_verified || signal.outcome || signalAgeMs < -5000 || signalAgeMs > 45000) return NextResponse.json({ error: "Signal is stale, unverified, or resolved. No purchase was sent." }, { status: 422 });
+  if (signal.direction !== trade.direction || trade.contract_type !== (trade.direction === "RISE" ? "CALL" : "PUT") || trade.duration_unit !== "m" || Number(trade.duration_value) !== Number(signal.duration_minutes)) return NextResponse.json({ error: "Proposal direction, contract type, or duration no longer matches the approved signal." }, { status: 422 });
+  let authoritative;
+  try { authoritative = await fetchAuthoritativeDerivDecision(trade.market_symbol, Number(signal.timeframe_seconds ?? 60)); }
+  catch { return NextResponse.json({ error: "Fresh authoritative Deriv analysis is unavailable. No purchase was sent." }, { status: 502 }); }
+  const currentSetup = authoritative.decision.direction === "RISE" || authoritative.decision.direction === "FALL" ? authoritative.marketScan?.setups[authoritative.decision.direction] : null;
+  if (!authorizeTradeDirection({ decision: authoritative.decision.direction, requested: trade.direction, entryStatus: currentSetup?.status, fresh: signalAgeMs >= -5000 && signalAgeMs <= 45000 && Date.now() < new Date(authoritative.decision.expiresAt).getTime(), dataVerified: authoritative.decision.apiVerification === "VERIFIED" && signal.direction === trade.direction, risk: authoritative.analysis.risk })) return NextResponse.json({ error: "Latest verified analysis no longer confirms this trade. No purchase was sent." }, { status: 422 });
   const cookieStore = await cookies();
   const encoded = cookieStore.get(DERIV_TOKEN_COOKIE)?.value;
   const auth = encoded ? openDerivToken(encoded) : null;

@@ -1,4 +1,5 @@
 import type { Analysis, Direction } from "@/lib/analysis/engine";
+import type { ChartDrawing } from "@/lib/chart/drawings";
 
 export type VerificationStatus = "VERIFIED" | "DISAGREEMENT" | "UNKNOWN" | "NOT_SHARED";
 export type PerformanceContext = {
@@ -34,6 +35,7 @@ export function createCentralDecision(input: {
   risk: RiskContext;
   contract?: { stake: number; currency: string; durationValue: number; durationUnit: "s" | "m"; accountMode: "DEMO" | "LIVE" };
   timeframeConfirmation?: TimeframeConfirmation;
+  userAnnotations?: Pick<ChartDrawing, "id" | "tool" | "anchors">[];
 }) {
   const verificationBlocksDirection = input.apiVerification !== "VERIFIED"
     || input.visualVerification === "DISAGREEMENT"
@@ -57,7 +59,11 @@ export function createCentralDecision(input: {
     direction: finalDirection,
     confidence: null,
     confidenceKind: "uncalibrated" as const,
-    supportingEvidence: input.analysis.evidence,
+    supportingEvidence: [
+      ...input.analysis.evidence,
+      ...(input.userAnnotations ?? []).map(annotation => `User annotation ${annotation.tool.replaceAll("_", " ")} (${annotation.anchors.map(anchor => anchor.price).join(" / ")}) is contextual and unverified; it is not API-confirmed support or resistance.`),
+    ],
+    userAnnotations: (input.userAnnotations ?? []).map(annotation => ({ ...annotation, verification: "USER_PROVIDED_UNVERIFIED" as const })),
     rejectionReasons: [...new Set(reasons)],
     riskAssessment: { level: input.analysis.risk, executionEligible, controls: input.risk },
     visualVerification: input.visualVerification,
@@ -75,5 +81,24 @@ export function createCentralDecision(input: {
       : finalDirection === "WAIT"
         ? `WAIT. ${[...new Set(reasons)].join(" ")}`
         : input.analysis.explanation,
+  };
+}
+
+export type CentralDecision = ReturnType<typeof createCentralDecision>;
+
+/** A directional scan is tradable only after its matching entry trigger confirms. */
+export function requireConfirmedEntry(decision: CentralDecision, setup: { status: string; reason: string } | null): CentralDecision {
+  if (decision.direction === "WAIT") return decision;
+  if (setup?.status === "CONFIRMED") return decision;
+  const reason = setup?.reason ?? "No verified entry setup is available for this direction.";
+  const message = `WAIT — NO TRADE. ${reason}`;
+  return {
+    ...decision,
+    direction: "WAIT",
+    confidence: null,
+    contractParameters: null,
+    riskAssessment: { ...decision.riskAssessment, executionEligible: false },
+    rejectionReasons: [...new Set([...decision.rejectionReasons, reason])],
+    explanation: message,
   };
 }

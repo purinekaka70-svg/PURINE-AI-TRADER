@@ -4,8 +4,13 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { analyzeMarketData, type CandleObservation, type TickObservation } from "../src/lib/analysis/engine.ts";
 import { runWalkForwardBacktest } from "../src/lib/analysis/backtest.ts";
-import { createCentralDecision } from "../src/lib/analysis/decision.ts";
+import { createCentralDecision, requireConfirmedEntry } from "../src/lib/analysis/decision.ts";
+import { authorizeTradeDirection } from "../src/lib/analysis/trade-authorization.ts";
 import { verifyVisualMarket } from "../src/lib/analysis/visual-verification.ts";
+import { DRAWING_GROUPS, DRAWING_LABELS, DRAWING_TOOLS, drawingPointCount, type ChartDrawing, type DrawingTool } from "../src/lib/chart/drawings.ts";
+import { readUserMarketAnnotations } from "../src/lib/chart/drawings.ts";
+import { ChartDrawingPrimitive } from "../src/components/dashboard/chart-drawing-primitive.ts";
+import { evaluateSetupOutcome, scanMarketStructure } from "../src/lib/analysis/market-scanner.ts";
 
 function fixture() {
   const candles: CandleObservation[] = [];
@@ -25,6 +30,54 @@ test("insufficient candles always produce WAIT", () => {
   assert.equal(result.direction, "WAIT");
   assert.match(result.explanation, /WAIT/);
   assert.ok(result.rejectionReasons.some(reason => reason.includes("30 valid candles")));
+  assert.equal(result.evidenceScore, 0, "WAIT must not carry a directional technical score");
+});
+
+test("one decision gate enforces WAIT, direction matching, freshness, feed integrity and confirmed entry", () => {
+  const safe = { entryStatus: "CONFIRMED", fresh: true, dataVerified: true, risk: "low" };
+  assert.equal(authorizeTradeDirection({ ...safe, decision: "WAIT", requested: "RISE" }), false);
+  assert.equal(authorizeTradeDirection({ ...safe, decision: "RISE", requested: "FALL" }), false);
+  assert.equal(authorizeTradeDirection({ ...safe, decision: "RISE", requested: "RISE" }), true);
+  assert.equal(authorizeTradeDirection({ ...safe, decision: "FALL", requested: "FALL" }), true);
+  assert.equal(authorizeTradeDirection({ ...safe, decision: "RISE", requested: "RISE", fresh: false }), false, "expired and stale entries fail closed");
+  assert.equal(authorizeTradeDirection({ ...safe, decision: "RISE", requested: "RISE", dataVerified: false }), false, "an unavailable/unverified feed cannot emit an executable signal");
+  assert.equal(authorizeTradeDirection({ ...safe, decision: "RISE", requested: "RISE", entryStatus: "POTENTIAL" }), false);
+  assert.equal(authorizeTradeDirection({ ...safe, decision: "RISE", requested: "RISE", risk: "high" }), false);
+});
+
+test("a market update may change WAIT to a direction only after its entry confirms", () => {
+  const { ticks, candles } = fixture();
+  const analysis = analyzeMarketData({ ticks, candles });
+  const risk = { level: analysis.risk, tradingEnabled: true, emergencyStop: false, maxStake: 2, dailyLossLimit: 20, maxOpenContracts: 1, sessionLimits: "ENFORCED_BY_DERIV_DEMO_RISK_ENGINE" as const };
+  const base = { analysis, market: "R_100", timeframeSeconds: 60, evaluatedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 40000).toISOString(), apiVerification: "VERIFIED" as const, visualVerification: "NOT_SHARED" as const, performance: { availability: "UNKNOWN" as const, resolvedDirectionalSignals: 0, correctDirectionalSignals: 0, directionalHitRate: null, confidenceCalibrationAvailable: false as const }, risk };
+  const wait = createCentralDecision(base);
+  const noEntry = requireConfirmedEntry(wait, null);
+  assert.equal(noEntry.direction, "WAIT");
+  for (const direction of ["RISE", "FALL"] as const) {
+    const laterAnalysis = { ...analysis, direction, risk: "low" as const, rejectionReasons: [], explanation: `${direction} setup` };
+    const later = createCentralDecision({ ...base, analysis: laterAnalysis });
+    const stillWaiting = requireConfirmedEntry(later, { status: "APPROACHING", reason: "Wait for candle confirmation" });
+    assert.equal(stillWaiting.direction, "WAIT");
+    const confirmed = requireConfirmedEntry(later, { status: "CONFIRMED", reason: "Verified entry confirmed" });
+    assert.equal(confirmed.direction, direction);
+  }
+});
+
+test("quote and purchase APIs use one direction gate and the UI has WAIT purchase guards", () => {
+  const terminal = readFileSync(join(process.cwd(), "src/components/dashboard/terminal.tsx"), "utf8");
+  const quote = readFileSync(join(process.cwd(), "src/app/api/deriv/demo/trades/route.ts"), "utf8");
+  const purchase = readFileSync(join(process.cwd(), "src/app/api/deriv/demo/trades/[id]/purchase/route.ts"), "utf8");
+  assert.match(terminal, /const tradeDecision = .*freshScan\?\.direction/);
+  assert.match(terminal, /disabled={!tradingReady \|\| tradeDecision !== "RISE"}/);
+  assert.match(terminal, /disabled={!tradingReady \|\| tradeDecision !== "FALL"}/);
+  assert.match(terminal, /WAIT — NO TRADE/);
+  assert.match(terminal, /dashboardDecision = latestDashboardSignal\?\.direction \?\? "WAIT"/);
+  assert.match(quote, /authorizeTradeDirection\(/);
+  assert.match(quote, /Fresh authoritative Deriv analysis is unavailable/);
+  assert.match(purchase, /manualConfirmation\?: unknown[\s\S]{0,40}!== true/);
+  assert.match(purchase, /authorizeTradeDirection\(/);
+  assert.ok(purchase.indexOf("authorizeTradeDirection(") < purchase.indexOf("begin_deriv_demo_purchase_guarded"));
+  assert.doesNotMatch(terminal, /\bcurrentAnalysis\.direction/);
 });
 
 test("analysis reports real candle indicators and never labels the score a probability", () => {
@@ -164,7 +217,7 @@ test("Trade scan uses verified Deriv analysis and only enables a fresh matching 
   assert.match(terminal, /SCAN MARKET/);
   assert.match(terminal, /freshScan\.direction !== "WAIT"/);
   assert.match(terminal, /scanResult\.durationMinutes === contractDurationMinutes/);
-  assert.match(terminal, /executeDemo\(freshScan\.signalId\)/);
+  assert.match(terminal, /executeDemo\(freshScan\.signalId, freshScan\.direction/);
   assert.match(terminal, /useState\(5\)/);
   assert.match(evaluate, /outcome_horizon_seconds: parsed\.data\.durationMinutes \* 60/);
   assert.match(snapshot, /laterTicks\.find\(tick => tick\.observed_at >= targetTime\)/);
@@ -216,7 +269,7 @@ test("screen observation requires consent, stays transient, cross-checks the cen
   assert.match(route, /executionAllowed: false/);
   assert.match(route, /executionAllowed: false/);
   assert.doesNotMatch(route, /\.from\([^)]*\)\.(?:insert|upsert)\(/);
-  assert.match(terminal, /screenShareActive \? freshVisualResult\?\.decision\.direction \?\? "WAIT"/);
+  assert.match(terminal, /screenShareActive && \(!freshVisualResult \|\| freshVisualResult\.overallVerification !== "VERIFIED" \|\| freshVisualResult\.decision\.direction !== freshScan\?\.direction\)/);
 });
 
 test("Demo automation arms explicitly and routes every order through guarded Demo execution", () => {
@@ -225,8 +278,12 @@ test("Demo automation arms explicitly and routes every order through guarded Dem
   const guard = readFileSync(join(process.cwd(), "supabase/migrations/20261205120000_demo_purchase_stop_guard.sql"), "utf8");
   assert.match(terminal, /window\.confirm\(`Arm Demo automation/);
   assert.match(terminal, /trading_enabled \|\| demoRisk\.emergency_stop/);
-  assert.match(terminal, /intent: "quote", signalId, accountId/);
-  assert.match(terminal, /\/api\/deriv\/demo\/trades\/\$\{quote\.tradeId\}\/purchase/);
+  assert.match(terminal, /intent: "quote", signalId, direction: automationDecisionRef\.current, accountId/);
+  const automaticFlow = terminal.slice(terminal.indexOf("const runAutomatedDemo"), terminal.indexOf("const toggleAutomation"));
+  assert.doesNotMatch(automaticFlow, /\/purchase/);
+  assert.match(terminal, /\/api\/deriv\/demo\/trades\/\$\{demoProposal\.tradeId\}\/purchase/);
+  assert.match(terminal, /AWAITING YOUR PURCHASE CONFIRMATION/);
+  assert.match(terminal, /manualConfirmation: true/);
   assert.match(terminal, /CURRENT TAB SESSION/);
   assert.match(terminal, /if \(pageMode === "trade"\) return;[\s\S]*setAutomationActive\(false\)/);
   assert.match(purchase, /begin_deriv_demo_purchase_guarded/);
@@ -311,4 +368,125 @@ test("simplified workspace keeps four destinations and separates dashboard, acti
   assert.match(settings, /max_drawdown/);
   assert.match(settings, /Screen observation starts only after browser permission/);
   assert.match(terminal, /Runs only in an armed current Trade page session/);
+});
+
+test("drawing toolbar exposes every requested tool with the right click count", () => {
+  const grouped = DRAWING_GROUPS.flatMap(group => group.tools);
+  assert.deepEqual([...new Set(grouped)].sort(), [...DRAWING_TOOLS].sort());
+  for (const tool of DRAWING_TOOLS) assert.ok(DRAWING_LABELS[tool].length > 2, `missing tool label: ${tool}`);
+  for (const tool of ["horizontal_line", "vertical_line", "horizontal_ray", "support_level", "resistance_level", "stop_level", "target_level"] as DrawingTool[]) assert.equal(drawingPointCount(tool), 1);
+  for (const tool of ["triangle", "trend_channel", "parallel_channel", "long_position", "short_position"] as DrawingTool[]) assert.equal(drawingPointCount(tool), 3);
+  assert.equal(drawingPointCount("trend_line"), 2);
+  assert.equal(drawingPointCount("ruler"), 2);
+});
+
+test("chart series primitive maps drawing anchors, renders and supports hit tests", () => {
+  const primitive = new ChartDrawingPrimitive();
+  const chart = { timeScale: () => ({ timeToCoordinate: (epoch: number) => epoch / 10 }) };
+  const series = { priceToCoordinate: (price: number) => 200 - price };
+  primitive.attached({ chart, series, requestUpdate() {} } as never);
+  const samples = DRAWING_TOOLS.map((tool, index) => {
+    const count = drawingPointCount(tool);
+    const anchors = Array.from({ length: count }, (_, point) => ({ epoch: 1000 + index * 100 + point * 20, price: 100 + index * 5 + point * 10 }));
+    return { id: `drawing-${tool}`, tool, anchors, color: "#d6b568", width: 2 as const, lineStyle: "solid" as const, locked: tool === "support_level" } satisfies ChartDrawing;
+  });
+  for (const sample of samples) {
+    primitive.setDrawings([sample]);
+    const calls: string[] = [];
+    const ctx = new Proxy({}, { get: (_target, key) => (..._args: unknown[]) => { calls.push(String(key)); return undefined; }, set: () => true }) as unknown as CanvasRenderingContext2D;
+    primitive.draw(ctx, 600, 300);
+    assert.ok(calls.includes("stroke"), `${sample.tool} should render a stroke`);
+  }
+  primitive.setDrawings([samples.find(item => item.tool === "trend_line")!]);
+  assert.equal(primitive.findDrawingAt({ x: 101, y: 95 }), "drawing-trend_line");
+  primitive.setDrawings([samples.find(item => item.tool === "support_level")!]);
+  assert.equal(primitive.findDrawingAt({ x: 240.1, y: 30 }), "drawing-support_level");
+});
+
+test("saved drawings are user and market scoped, chart anchored, and only contextual for AI", () => {
+  const api = readFileSync(join(process.cwd(), "src/app/api/chart/drawings/route.ts"), "utf8");
+  const migration = readFileSync(join(process.cwd(), "supabase/migrations/20261206170000_chart_drawings.sql"), "utf8");
+  const chart = readFileSync(join(process.cwd(), "src/components/dashboard/deriv-candlestick-chart.tsx"), "utf8");
+  const primitive = readFileSync(join(process.cwd(), "src/components/dashboard/chart-drawing-primitive.ts"), "utf8");
+  const decision = readFileSync(join(process.cwd(), "src/lib/analysis/decision.ts"), "utf8");
+  for (const field of ["user_id", "market_symbol", "drawings"]) assert.ok(api.includes(field));
+  assert.match(api, /getClaims\(\)/);
+  assert.match(api, /\.eq\("user_id", auth\.userId\)/);
+  assert.match(api, /export async function PUT/);
+  assert.match(migration, /enable row level security/i);
+  assert.match(migration, /auth\.uid\(\) = user_id/i);
+  assert.match(chart, /coordinateToTime/);
+  assert.match(chart, /coordinateToPrice/);
+  assert.match(chart, /timeToCoordinate/);
+  assert.match(chart, /priceToCoordinate/);
+  assert.match(chart, /subscribeClick/);
+  assert.match(chart, /pointermove/);
+  assert.match(chart, /undoDrawing/);
+  assert.match(chart, /redoDrawing/);
+  assert.match(chart, /drawingsHidden/);
+  assert.match(chart, /locked/);
+  assert.match(chart, /api\/chart\/drawings/);
+  assert.match(primitive, /implements ISeriesPrimitive/);
+  assert.match(primitive, /useMediaCoordinateSpace/);
+  assert.match(decision, /USER_PROVIDED_UNVERIFIED/);
+});
+
+test("AI annotation context filters to user levels and never marks them as verified market data", () => {
+  const values = readUserMarketAnnotations([
+    { id: "support", tool: "support_level", anchors: [{ epoch: 1700000000, price: 100 }] },
+    { id: "entry", tool: "entry_zone", anchors: [{ epoch: 1700000000, price: 101 }, { epoch: 1700000060, price: 102 }] },
+    { id: "freehand", tool: "trend_line", anchors: [{ epoch: 1700000000, price: 100 }, { epoch: 1700000060, price: 102 }] },
+    { id: "invalid", tool: "target_level", anchors: [{ epoch: 0, price: -1 }] },
+  ]);
+  assert.deepEqual(values.map(value => value.id), ["support", "entry"]);
+  const { ticks, candles } = fixture();
+  const analysis = analyzeMarketData({ ticks, candles });
+  const decision = createCentralDecision({
+    analysis, market: "R_100", timeframeSeconds: 60, evaluatedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 30000).toISOString(),
+    apiVerification: "VERIFIED", visualVerification: "NOT_SHARED", performance: { availability: "VERIFIED", resolvedDirectionalSignals: 0, correctDirectionalSignals: 0, directionalHitRate: null, confidenceCalibrationAvailable: false },
+    risk: { level: analysis.risk, tradingEnabled: false, emergencyStop: true, maxStake: 1, dailyLossLimit: 5, maxOpenContracts: 1, sessionLimits: "ENFORCED_BY_DERIV_DEMO_RISK_ENGINE" },
+    userAnnotations: values,
+  });
+  assert.equal(decision.direction, analysis.direction);
+  assert.equal(decision.userAnnotations[0].verification, "USER_PROVIDED_UNVERIFIED");
+  assert.ok(decision.supportingEvidence.some(item => item.includes("contextual and unverified")));
+});
+
+test("market scanner derives price levels and chart coordinates from verified candle observations", () => {
+  const { ticks, candles } = fixture();
+  const analysis = analyzeMarketData({ ticks, candles });
+  const scan = scanMarketStructure({ market: "R_100", timeframeSeconds: 60, ticks, candles, analysis, centralDirection: "WAIT", timeframeAligned: false });
+  assert.ok(scan);
+  assert.equal(scan.market, "R_100");
+  assert.equal(scan.currentPrice, ticks.at(-1)?.quote);
+  assert.ok(scan.drawings.length > 0);
+  for (const drawing of scan.drawings) {
+    assert.ok(drawing.anchors.every(anchor => candles.some(candle => candle.epoch === anchor.epoch) || anchor.epoch === ticks.at(-1)?.epoch));
+    assert.equal(drawing.locked, true);
+  }
+  assert.ok(["POTENTIAL", "APPROACHING", "CONFIRMATION_PENDING", "WAIT", "EXPIRED", "INVALIDATED"].includes(scan.setups.RISE.status));
+  assert.ok(scan.findings.some(item => item.includes("support")));
+});
+
+test("scanner outcome learning uses only observations after the scan timestamp", () => {
+  const setup = { direction: "RISE" as const, status: "CONFIRMED" as const, entryLow: 100, entryHigh: 101, confirmationPrice: 100.5, invalidationPrice: 98, targetPrice: 104, trigger: "test", reason: "test", expiresAt: 160 };
+  const outcome = evaluateSetupOutcome(setup, [{ epoch: 99, quote: 104 }, { epoch: 101, quote: 100.5 }, { epoch: 102, quote: 104 }], 100);
+  assert.equal(outcome?.outcome, "SUCCEEDED");
+  assert.equal(outcome?.entryReached, true);
+  assert.equal(evaluateSetupOutcome(setup, [{ epoch: 100, quote: 104 }, { epoch: 110, quote: 103 }], 100), null);
+});
+
+test("Trade monitoring repeats verified central scans and retains manual purchase confirmation", () => {
+  const terminal = readFileSync(join(process.cwd(), "src/components/dashboard/terminal.tsx"), "utf8");
+  const evaluation = readFileSync(join(process.cwd(), "src/app/api/analysis/evaluate/route.ts"), "utf8");
+  const migration = readFileSync(join(process.cwd(), "supabase/migrations/20261206180000_market_scanner.sql"), "utf8");
+  assert.match(terminal, /setInterval\(\(\) => void run\(\), 15_000\)/);
+  assert.match(terminal, /WAIT FOR ENTRY/);
+  assert.match(terminal, /REVIEW ENTRY/);
+  assert.match(terminal, /confirmDemoPurchase\(\)/);
+  assert.match(evaluation, /fetchDerivMultiTimeframeData/);
+  assert.match(evaluation, /scanMarketStructure/);
+  assert.match(evaluation, /market_scans/);
+  assert.match(migration, /enable row level security/i);
+  assert.match(migration, /auth\.uid\(\) = user_id/i);
 });

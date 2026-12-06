@@ -1,5 +1,6 @@
 import { analyzeMarketData, type Analysis, type CandleObservation, type TickObservation } from "@/lib/analysis/engine";
 import type { TimeframeConfirmation } from "@/lib/analysis/decision";
+export { readUserMarketAnnotations } from "@/lib/chart/drawings";
 
 export function analyzeAcrossTimeframes(input: {
   ticks: TickObservation[];

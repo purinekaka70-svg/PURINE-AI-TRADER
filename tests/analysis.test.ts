@@ -406,7 +406,7 @@ test("Trade scan uses verified Deriv analysis and only enables a fresh matching 
   assert.match(terminal, /freshScan\.direction !== "WAIT"/);
   assert.match(terminal, /forecastEntryDrawing/);
   assert.match(terminal, /scan-entry-\$\{direction\}/);
-  assert.match(terminal, /entry level \{priceLabel\(freshScan\.structure\.currentPrice\)\}/);
+  assert.match(terminal, /entry level \{priceLabel\(entryLevelPrice\)\}/);
   assert.doesNotMatch(terminal, /activeEntryDrawing|scan-MAJOR_SUPPORT/);
   assert.match(terminal, /restoredScan\.scannedAt/);
   assert.match(terminal, /const forecastDirection = freshScan\?\.direction/);

@@ -80,6 +80,13 @@ test("quote and purchase APIs use one direction gate and the UI has WAIT purchas
   assert.doesNotMatch(terminal, /\bcurrentAnalysis\.direction/);
 });
 
+test("failed Deriv market-data fetches preserve a safe diagnostic for production debugging", () => {
+  const route = readFileSync(join(process.cwd(), "src/app/api/analysis/evaluate/route.ts"), "utf8");
+  assert.match(route, /catch \(error\)[\s\S]*?analysis\.evaluate\.deriv_market_data_failed/);
+  assert.match(route, /Diagnostic: \$\{detail\}/);
+  assert.match(route, /slice\(0, 180\)/);
+});
+
 test("analysis reports real candle indicators and never labels the score a probability", () => {
   const { ticks, candles } = fixture();
   const result = analyzeMarketData({ ticks, candles });

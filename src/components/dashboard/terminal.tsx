@@ -358,7 +358,7 @@ export function DashboardTerminal({ userLabel, signOutAction, derivError, derivC
       const detail = error instanceof Error ? error.message : "The live market scan failed. No order was requested.";
       setSystemStatus({ state: "ERROR", updatedAt: new Date().toISOString(), market: symbol, detail });
       setScanError(detail);
-      setScanPhase(`Scan stopped · ${detail}`);
+      setScanPhase("Scan stopped - no analysis was saved");
     } finally {
       setScanBusy(false);
     }

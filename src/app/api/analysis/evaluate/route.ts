@@ -33,7 +33,11 @@ export async function POST(request: Request) {
   const timeframes = [...new Set([60, 300, 900, 3600, parsed.data.timeframe])];
   let marketData: Awaited<ReturnType<typeof fetchDerivMultiTimeframeData>>;
   try { marketData = await fetchDerivMultiTimeframeData(parsed.data.symbol, timeframes); }
-  catch { return NextResponse.json({ error: "Deriv market data could not be verified. Analysis was not created." }, { status: 502 }); }
+  catch (error) {
+    const detail = error instanceof Error ? `${error.name}: ${error.message}`.replace(/\s+/g, " ").slice(0, 180) : "Unknown server-side Deriv market-data failure.";
+    console.error("analysis.evaluate.deriv_market_data_failed", detail);
+    return NextResponse.json({ error: `Deriv market data could not be verified. Analysis was not created. Diagnostic: ${detail}` }, { status: 502, headers: { "Cache-Control": "private, no-store" } });
+  }
   const now = Math.floor(Date.now() / 1000);
   const candles = marketData.candlesByTimeframe[parsed.data.timeframe] ?? [];
   if (marketData.ticks.length < 40 || candles.length < 30) return NextResponse.json({ error: "Deriv has not provided enough current tick and candle history for analysis." }, { status: 422 });

@@ -355,11 +355,13 @@ export function DerivCandlestickChart({ symbol, timeframe, onTimeframeChange, ca
     const byTime = new Map<number, Candle>();
     for (const candle of candles) byTime.set(Number(candle.time), candle);
     const markers: SeriesMarker<Time>[] = [];
-    for (const trade of demoTrades) {
+    const marketTrades = demoTrades.filter(trade => trade.market_symbol === symbol && trade.contract_id !== null).sort((a, b) => Date.parse(b.opened_at ?? b.closed_at ?? "") - Date.parse(a.opened_at ?? a.closed_at ?? ""));
+    const visibleTrades = [...marketTrades.filter(trade => trade.status === "open"), ...marketTrades.filter(trade => trade.status !== "open").slice(0, 1)];
+    for (const trade of visibleTrades) {
       if (trade.contract_id === null) continue;
       for (const [stamp, text, color, markerId] of [
-        ...(trade.opened_at ? [[trade.opened_at, `DERIV DEMO ENTRY #${trade.contract_id}`, "#d6b568", `${trade.id}:entry`]] : []),
-        ...(trade.closed_at ? [[trade.closed_at, `DERIV DEMO ${trade.status.toUpperCase()} #${trade.contract_id}`, trade.status === "won" ? "#28bd83" : trade.status === "lost" ? "#e35b5b" : "#8c98a0", `${trade.id}:settlement`]] : []),
+        ...(trade.opened_at ? [[trade.opened_at, `${trade.direction} ENTRY`, "#d6b568", `${trade.id}:entry`]] : []),
+        ...(trade.closed_at ? [[trade.closed_at, `${trade.direction} ${trade.status.toUpperCase()}`, trade.status === "won" ? "#28bd83" : trade.status === "lost" ? "#e35b5b" : "#8c98a0", `${trade.id}:settlement`]] : []),
       ] as [string, string, string, string][]) {
         const epoch = Math.floor(new Date(stamp).getTime() / 1000);
         if (!Number.isFinite(epoch)) continue;

@@ -521,11 +521,26 @@ test("market scanner derives price levels and chart coordinates from verified ca
     assert.ok(drawing.anchors.every(anchor => candles.some(candle => candle.epoch === anchor.epoch) || anchor.epoch === ticks.at(-1)?.epoch));
     assert.equal(drawing.locked, true);
   }
-  assert.ok(["POTENTIAL", "APPROACHING", "CONFIRMATION_PENDING", "WAIT", "EXPIRED", "INVALIDATED"].includes(scan.setups.RISE.status));
+  assert.ok(["POTENTIAL", "APPROACHING", "CONFIRMATION_PENDING", "RETEST_PENDING", "WAIT", "EXPIRED", "INVALIDATED"].includes(scan.setups.RISE.status));
   assert.ok(scan.findings.some(item => item.includes("support")));
   assert.match(terminal, /scanner-forecast/);
   assert.match(terminal, /Analysis details/);
   assert.doesNotMatch(terminal, /scanner-stages/);
+});
+
+test("a swing setup that price has left is RETEST_PENDING and cannot authorize a quote", () => {
+  const candles: CandleObservation[] = Array.from({ length: 80 }, (_, index) => {
+    const open = 100 + Math.sin(index * 0.48) * 2;
+    const close = 100 + Math.sin((index + 1) * 0.48) * 2;
+    return { epoch: 1_700_000_000 + index * 60, open, high: Math.max(open, close) + 0.2, low: Math.min(open, close) - 0.2, close };
+  });
+  const ticks = Array.from({ length: 60 }, (_, index) => ({ quote: 99 + index * 0.001, epoch: 1_700_004_700 + index }));
+  const analysis = analyzeMarketData({ ticks, candles });
+  const scan = scanMarketStructure({ market: "R_100", timeframeSeconds: 60, ticks, candles, analysis, centralDirection: "WAIT", timeframeAligned: false });
+  assert.ok(scan);
+  assert.equal(scan.setups.FALL.status, "RETEST_PENDING");
+  assert.match(scan.setups.FALL.reason, /moved away from the fall swing zone/i);
+  assert.equal(authorizeTradeDirection({ decision: "WAIT", requested: "FALL", entryStatus: scan.setups.FALL.status, fresh: true, dataVerified: true, risk: "low" }), false);
 });
 
 test("market scanner confirms bounded continuation entries when trend alignment is verified", () => {

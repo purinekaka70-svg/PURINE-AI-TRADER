@@ -5,7 +5,7 @@ import { analyzeMarketStructure, type MarketStructureContext } from "./market-st
 export type ScannerLevel = { price: number; epoch: number; strength: "major" | "minor"; kind: "support" | "resistance" };
 export type EntrySetup = {
   direction: Exclude<Direction, "WAIT">;
-  status: "POTENTIAL" | "APPROACHING" | "CONFIRMATION_PENDING" | "CONFIRMED" | "EXPIRED" | "INVALIDATED" | "WAIT";
+  status: "POTENTIAL" | "APPROACHING" | "CONFIRMATION_PENDING" | "RETEST_PENDING" | "CONFIRMED" | "EXPIRED" | "INVALIDATED" | "WAIT";
   entryLow: number | null;
   entryHigh: number | null;
   confirmationPrice: number | null;
@@ -114,7 +114,7 @@ function setup(direction: "RISE" | "FALL", input: {
     ? continuationTrendReady && !invalidated && near && priceConfirms && priceSign === sign
     : !invalidated && !movedAway && near && priceConfirms && (candleConfirms || continuationConfirms)
       && priceSign === sign && centralDirection === direction && timeframeAligned && analysis.risk !== "high" && analysis.risk !== "unassessed";
-  const status: EntrySetup["status"] = now >= expiresAt ? "EXPIRED" : invalidated ? "INVALIDATED" : confirmed ? "CONFIRMED" : near && (candleConfirms || continuationConfirms) ? "CONFIRMATION_PENDING" : near ? "APPROACHING" : "POTENTIAL";
+  const status: EntrySetup["status"] = now >= expiresAt ? "EXPIRED" : invalidated ? "INVALIDATED" : confirmed ? "CONFIRMED" : movedAway ? "RETEST_PENDING" : near && (candleConfirms || continuationConfirms) ? "CONFIRMATION_PENDING" : near ? "APPROACHING" : "POTENTIAL";
   const reason = status === "CONFIRMED" ? "Price is in the planned zone; a confirming reversal or trend-continuation candle, momentum, central decision, and higher-timeframe check agree."
     : status === "INVALIDATED" ? "Price crossed the setup invalidation level."
       : status === "EXPIRED" ? "The selected contract horizon has elapsed; rescan before using this setup."

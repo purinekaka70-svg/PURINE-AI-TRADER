@@ -346,7 +346,7 @@ test("Deriv orders are explicitly Demo-only and use a validated proposal ID", ()
   const purchase = readFileSync(join(process.cwd(), "src/app/api/deriv/demo/trades/[id]/purchase/route.ts"), "utf8");
   const transport = readFileSync(join(process.cwd(), "src/lib/deriv/demo-ws.ts"), "utf8");
   const recovery = readFileSync(join(process.cwd(), "src/app/api/deriv/demo/trades/[id]/route.ts"), "utf8");
-  const rejectProposal = readFileSync(join(process.cwd(), "supabase/migrations/20261206110000_reject_unsubmitted_demo_proposals.sql"), "utf8");
+  const rejectProposal = readFileSync(join(process.cwd(), "supabase/migrations/20261206210000_reject_unsubmitted_demo_proposals.sql"), "utf8");
   assert.match(execution, /openDerivDemoSocket\(auth\.token, account\.account_id\)/);
   assert.match(execution, /account_type\?\.toLowerCase\(\) === "demo"/);
   assert.match(execution, /intent: z\.literal\("quote"\)/);

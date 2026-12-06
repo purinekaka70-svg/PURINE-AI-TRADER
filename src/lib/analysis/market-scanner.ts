@@ -78,26 +78,41 @@ function pivotLevels(candles: CandleObservation[], currentPrice: number, atr: nu
 }
 
 function setup(direction: "RISE" | "FALL", input: {
-  current: number; level: ScannerLevel | null; nextTarget: ScannerLevel | null; atr: number; analysis: Analysis; centralDirection: Direction; timeframeAligned: boolean; timeframeAllowsEntry?: boolean; latest: CandleObservation; previous: CandleObservation; expiresAt: number; now: number; marketStructure: MarketStructureContext;
+  current: number; level: ScannerLevel | null; nextTarget: ScannerLevel | null; atr: number; analysis: Analysis; centralDirection: Direction; timeframeAligned: boolean; timeframeAllowsEntry?: boolean; durationMinutes?: number; latest: CandleObservation; previous: CandleObservation; expiresAt: number; now: number; marketStructure: MarketStructureContext;
 }): EntrySetup {
   const { current, level, nextTarget, atr, analysis, centralDirection, timeframeAligned, latest, previous, expiresAt, now, marketStructure } = input;
   const noEntry = (reason: string): EntrySetup => ({ direction, status: "WAIT", entryLow: null, entryHigh: null, confirmationPrice: null, invalidationPrice: null, targetPrice: null, trigger: "Wait for verified levels and a bounded entry.", reason, expiresAt, qualityScore: 0, riskReward: null, currentRiskReward: null, evidence: [] });
   if (!Number.isFinite(atr) || atr <= 0) return noEntry("Insufficient candle structure to define a bounded entry zone.");
   const sign = direction === "RISE" ? 1 : -1;
   const emaPrice = analysis.emaFast;
-  const candleDirectional = direction === "RISE" ? latest.close > latest.open : latest.close < latest.open;
-  const continuationConfirms = candleDirectional && emaPrice !== null && analysis.emaSlow !== null
-    && (direction === "RISE" ? emaPrice > analysis.emaSlow : emaPrice < analysis.emaSlow)
-    && Math.sign(analysis.momentumBps ?? 0) === sign;
   const timeframeAllowsEntry = input.timeframeAllowsEntry ?? timeframeAligned;
-  const continuationTrendReady = continuationConfirms && centralDirection === direction && timeframeAllowsEntry
-    && analysis.risk !== "high" && analysis.risk !== "unassessed"
-    && emaPrice !== null;
+  const candleDirectional = direction === "RISE" ? latest.close > latest.open : latest.close < latest.open;
+  const momentumEmaAligned = emaPrice !== null && analysis.emaSlow !== null
+    && (direction === "RISE" ? emaPrice > analysis.emaSlow : emaPrice < analysis.emaSlow);
+  const momentumAligned = Math.sign(analysis.momentumBps ?? 0) === sign;
+  const momentumTrendReady = centralDirection === direction && timeframeAllowsEntry
+    && analysis.risk !== "high" && analysis.risk !== "unassessed" && momentumEmaAligned && momentumAligned;
+  const opposingEngulfing = direction === "RISE"
+    ? latest.close < latest.open && previous.close > previous.open && latest.open >= previous.close && latest.close <= previous.open
+    : latest.close > latest.open && previous.close < previous.open && latest.open <= previous.close && latest.close >= previous.open;
+  const strongOpposingCandle = analysis.falseBreakout || opposingEngulfing;
+  const continuationConfirms = candleDirectional && momentumTrendReady;
+  // Directional Rise/Fall continuation can be forecast from aligned live
+  // momentum, EMAs, and contract-horizon candles. A missing candle pattern is
+  // not a mandatory retest; a strong candle against the setup still vetoes it.
+  const continuationTrendReady = momentumTrendReady && !strongOpposingCandle;
   const swingLevel = level?.price ?? null;
   const swingZoneLow = swingLevel === null ? null : direction === "RISE" ? swingLevel : swingLevel - atr * 0.2;
   const swingZoneHigh = swingLevel === null ? null : direction === "RISE" ? swingLevel + atr * 0.2 : swingLevel;
   const swingNear = swingZoneLow !== null && swingZoneHigh !== null && current >= swingZoneLow - atr * 0.35 && current <= swingZoneHigh + atr * 0.35;
-  const continuationEntry = continuationTrendReady && !swingNear;
+  const outsideSwingZone = swingZoneLow !== null && swingZoneHigh !== null && (current < swingZoneLow || current > swingZoneHigh);
+  // Rise/Fall contracts settle on direction at expiry; a nearby swing zone is
+  // useful chart context, but it must not force a retest when live continuation
+  // evidence confirms an entry at the current quote.
+  // A fixed-duration Rise/Fall entry is taken at the current quote. Support,
+  // resistance and EMA zones remain plotted context; price need not revisit
+  // one before the forecast can qualify.
+  const continuationEntry = continuationTrendReady;
   if (swingLevel === null && !continuationTrendReady) return noEntry("The current data does not define a bounded swing or continuation entry.");
   const referencePrice = swingLevel ?? emaPrice!;
   const zoneLow = continuationEntry ? direction === "RISE" ? emaPrice! - atr * 0.12 : emaPrice! - atr * 0.06 : swingZoneLow!;
@@ -114,18 +129,19 @@ function setup(direction: "RISE" | "FALL", input: {
   const near = continuationEntry ? current >= zoneLow - atr * 0.23 && current <= zoneHigh + atr * 0.23 : swingNear;
   const continuationStop = current - sign * atr * 0.45;
   const continuationTargetLevel = nextTarget && (direction === "RISE" ? nextTarget.price > current : nextTarget.price < current) ? nextTarget.price : current + sign * atr * 1.5;
-  const continuationRewardRisk = (sign * (continuationTargetLevel - current)) / Math.max(atr * 0.45, atr * 0.01);
-  const liveContinuationEntry = continuationEntry && !near && continuationTrendReady && !invalidated
-    && priceConfirms && priceSign === sign && timeframeAllowsEntry
-    && Math.abs(current - (emaPrice ?? current)) <= atr * 0.8 && continuationRewardRisk >= 1.5;
+  const marketPriceAligned = emaPrice !== null && (direction === "RISE" ? current >= emaPrice : current <= emaPrice);
+  const liveContinuationEntry = continuationEntry && continuationTrendReady && !invalidated
+    && marketPriceAligned && priceSign === sign && timeframeAllowsEntry
+    && sign * (continuationTargetLevel - current) > 0;
   const confirmed = continuationEntry
-    ? liveContinuationEntry || continuationTrendReady && !invalidated && near && priceConfirms && priceSign === sign
+    ? liveContinuationEntry
     : !invalidated && !movedAway && near && priceConfirms && (candleConfirms || continuationConfirms)
       && priceSign === sign && centralDirection === direction && timeframeAllowsEntry && analysis.risk !== "high" && analysis.risk !== "unassessed";
   const confirmationBlockers = [
-    !priceConfirms ? "price must move " + (direction === "RISE" ? "above " : "below ") + confirmationPrice.toFixed(5) : null,
+    continuationEntry && !marketPriceAligned ? "current price is not aligned with the fast EMA" : !continuationEntry && !priceConfirms ? "price must move " + (direction === "RISE" ? "above " : "below ") + confirmationPrice.toFixed(5) : null,
     priceSign !== sign ? "live tick momentum must turn " + direction.toLowerCase() : null,
-    !(candleConfirms || continuationConfirms) ? "a confirming " + direction.toLowerCase() + " candle is still needed" : null,
+    strongOpposingCandle ? "a strong opposite candle or false-break signal invalidates this continuation" : null,
+    !(candleConfirms || continuationConfirms) && !continuationEntry ? "a confirming " + direction.toLowerCase() + " candle is still needed" : null,
     centralDirection !== direction ? "the central short-term decision is " + centralDirection : null,
     !timeframeAllowsEntry ? "the selected-horizon timeframe check is not aligned" : null,
     analysis.risk === "high" || analysis.risk === "unassessed" ? "risk is " + analysis.risk : null,
@@ -143,16 +159,15 @@ function setup(direction: "RISE" | "FALL", input: {
   const currentRewardDistance = sign * (target - current);
   const currentRiskDistance = Math.abs(current - effectiveStop);
   const currentRiskReward = currentRewardDistance > 0 && currentRiskDistance > 0 ? currentRewardDistance / Math.max(currentRiskDistance, atr * 0.01) : null;
-  const currentRewardText = currentRiskReward === null ? "no remaining target distance" : currentRiskReward.toFixed(2) + ":1 remaining underlying-price reward/risk";
-  const reason = status === "CONFIRMED" ? liveContinuationEntry ? `Live momentum continuation confirms at the current price outside the pullback zone; candle, EMA trend, tick momentum, timeframe evidence, and ${currentRiskReward?.toFixed(2)}:1 remaining price reward/risk agree.` : "Price is in the planned zone; a confirming reversal or trend-continuation candle, momentum, central decision, and higher-timeframe check agree."
+  const reason = status === "CONFIRMED" ? liveContinuationEntry ? `Current-quote ${direction.toLowerCase()} forecast confirmed for the ${input.durationMinutes ?? 1}-minute contract by EMA trend, live momentum, timeframe evidence, and risk checks. Chart zones are context only.` : "Price is in the chart reference zone; candle, momentum, central decision, timeframe, and risk checks agree."
     : status === "INVALIDATED" ? "Price crossed the setup invalidation level."
       : status === "EXPIRED" ? "The selected contract horizon has elapsed; rescan before using this setup."
-        : status === "APPROACHING" ? "Price is approaching the level; candle and central confirmation are still required."
+        : status === "APPROACHING" ? "Price is near a chart reference; candle and central confirmation are still required."
           : status === "CONFIRMATION_PENDING" ? "Entry is near the planned zone, but " + (confirmationBlockers.length ? confirmationBlockers.join("; ") : "one or more confirmation checks are still incomplete") + "."
-            : continuationEntry && !near ? "Price is outside the EMA pullback zone and no valid momentum continuation entry is confirmed. At the current quote there is " + currentRewardText + "; wait for fresh evidence or a better-priced setup."
-              : movedAway ? "Price moved away from the " + direction.toLowerCase() + " swing zone. At the current quote there is " + currentRewardText + "; wait for a retest and do not chase this setup." : "Monitor the swing level; no entry trigger is confirmed.";
+            : continuationEntry && !near ? "The current-quote trend checks are not all satisfied: " + (confirmationBlockers.length ? confirmationBlockers.join("; ") : "wait for fresh market evidence") + ". A retest is not required."
+              : movedAway ? "Price moved away from the " + direction.toLowerCase() + " swing reference. A retest is not required; current-quote checks are pending because " + (confirmationBlockers.length ? confirmationBlockers.join("; ") : "fresh directional evidence is incomplete") + "." : "Monitor the swing reference; no entry trigger is confirmed.";
   const trigger = liveContinuationEntry
-    ? `Live ${direction.toLowerCase()} continuation at ${current.toFixed(5)}; entry is bounded to the current quote, stop ${continuationStop.toFixed(5)}, target ${continuationTargetLevel.toFixed(5)}, and remaining price reward/risk is ${currentRiskReward?.toFixed(2)}:1.`
+    ? `Current-quote ${direction.toLowerCase()} forecast at ${current.toFixed(5)} for the selected ${input.durationMinutes ?? 1}-minute contract; chart invalidation ${continuationStop.toFixed(5)} and target reference ${continuationTargetLevel.toFixed(5)}.`
     : continuationEntry
       ? `Trend continuation entry near EMA(9) ${confirmationPrice.toFixed(5)} after a ${direction.toLowerCase()} candle and matching live momentum.`
     : `Entry only on a ${direction.toLowerCase()} retest of ${referencePrice.toFixed(5)} with price ${direction === "RISE" ? "above" : "below"} ${confirmationPrice.toFixed(5)} and a confirming candle.`;
@@ -166,11 +181,10 @@ function setup(direction: "RISE" | "FALL", input: {
   const hasZoneConfluence = marketStructure.zones.some(zone => zone.direction === direction && zone.high >= zoneLow - atr * 0.15 && zone.low <= zoneHigh + atr * 0.15);
   if (hasZoneConfluence) evidence.push("entry overlaps an active price imbalance/order block");
   if (candleDirectional) evidence.push("latest candle direction aligned");
-  if (riskReward !== null && riskReward >= 1.5) evidence.push("planned reward/risk at least 1.5:1");
   const qualityScore = Math.min(100, (emaAligned ? 20 : 0) + (Math.sign(analysis.momentumBps ?? 0) === sign ? 15 : 0) + (timeframeAligned ? 15 : 0)
     + (((direction === "RISE" && marketStructure.break.startsWith("BULLISH")) || (direction === "FALL" && marketStructure.break.startsWith("BEARISH"))) ? 15 : 0)
     + (((direction === "RISE" && marketStructure.sweep === "SELL_SIDE") || (direction === "FALL" && marketStructure.sweep === "BUY_SIDE")) ? 10 : 0)
-    + (hasZoneConfluence ? 10 : 0) + (candleDirectional ? 5 : 0) + (riskReward !== null && riskReward >= 1.5 ? 10 : 0));
+    + (hasZoneConfluence ? 10 : 0) + (candleDirectional ? 5 : 0));
   return { direction, status, entryLow: liveContinuationEntry ? current - atr * 0.03 : zoneLow, entryHigh: liveContinuationEntry ? current + atr * 0.03 : zoneHigh, confirmationPrice: liveContinuationEntry ? current : confirmationPrice, invalidationPrice: effectiveStop, targetPrice: target, trigger, reason, expiresAt, qualityScore, riskReward, currentRiskReward, evidence };
 }
 
@@ -209,8 +223,8 @@ export function scanMarketStructure(input: {
   const marketStructure = analyzeMarketStructure(candles, atr);
   const durationMinutes = input.durationMinutes ?? 1;
   const expiresAt = now + durationMinutes * 60;
-  const rise = setup("RISE", { current, level: topSupport, nextTarget: topResistance, atr, analysis: input.analysis, centralDirection: input.centralDirection, timeframeAligned: input.timeframeAligned, timeframeAllowsEntry: input.timeframeAllowsEntry, latest, previous, expiresAt, now, marketStructure });
-  const fall = setup("FALL", { current, level: topResistance, nextTarget: topSupport, atr, analysis: input.analysis, centralDirection: input.centralDirection, timeframeAligned: input.timeframeAligned, timeframeAllowsEntry: input.timeframeAllowsEntry, latest, previous, expiresAt, now, marketStructure });
+  const rise = setup("RISE", { current, level: topSupport, nextTarget: topResistance, atr, analysis: input.analysis, centralDirection: input.centralDirection, timeframeAligned: input.timeframeAligned, timeframeAllowsEntry: input.timeframeAllowsEntry, durationMinutes, latest, previous, expiresAt, now, marketStructure });
+  const fall = setup("FALL", { current, level: topResistance, nextTarget: topSupport, atr, analysis: input.analysis, centralDirection: input.centralDirection, timeframeAligned: input.timeframeAligned, timeframeAllowsEntry: input.timeframeAllowsEntry, durationMinutes, latest, previous, expiresAt, now, marketStructure });
   const drawings: ChartDrawing[] = [];
   const addLevel = (level: ScannerLevel | null, label: string, color: string) => {
     if (!level) return;
@@ -250,11 +264,14 @@ export function scanMarketStructure(input: {
   for (const [direction, candidate] of [["RISE", rise], ["FALL", fall]] as const) {
     if (candidate.entryLow === null || candidate.entryHigh === null) continue;
     const level = direction === "RISE" ? topSupport : topResistance;
-    const setupKey = level?.epoch ?? now;
-    drawings.push({ id: `scan-${direction}-zone-${setupKey}`, tool: "entry_zone", anchors: [{ epoch: candles[Math.max(0, candles.length - 25)].epoch, price: candidate.entryLow }, { epoch: now, price: candidate.entryHigh }], color: direction === "RISE" ? "#38c99a" : "#ef817b", width: 1, lineStyle: "dotted", locked: true });
-    if (candidate.invalidationPrice !== null) drawings.push({ id: `scan-${direction}-invalidation-${setupKey}`, tool: "horizontal_line", anchors: [{ epoch: now, price: candidate.invalidationPrice }], color: "#e66a71", width: 1, lineStyle: "dashed", locked: true });
-    if (candidate.confirmationPrice !== null) drawings.push({ id: `scan-${direction}-confirmation-${setupKey}`, tool: "horizontal_line", anchors: [{ epoch: now, price: candidate.confirmationPrice }], color: direction === "RISE" ? "#2bbf91" : "#e58a70", width: 2, lineStyle: "solid", locked: true });
-    if (candidate.targetPrice !== null) drawings.push({ id: `scan-${direction}-target-${setupKey}`, tool: "target_level", anchors: [{ epoch: now, price: candidate.targetPrice }], color: "#e0bd68", width: 1, lineStyle: "dashed", locked: true });
+    // Use candle epochs that are guaranteed to exist in the chart time scale;
+    // the newest tick epoch can be inside an unclosed candle and map to null.
+    const chartEpoch = latest.epoch;
+    const setupKey = level?.epoch ?? chartEpoch;
+    drawings.push({ id: `scan-${direction}-zone-${setupKey}`, tool: "entry_zone", anchors: [{ epoch: candles[Math.max(0, candles.length - 25)].epoch, price: candidate.entryLow }, { epoch: chartEpoch, price: candidate.entryHigh }], color: direction === "RISE" ? "#38c99a" : "#ef817b", width: 1, lineStyle: "dotted", locked: true });
+    if (candidate.invalidationPrice !== null) drawings.push({ id: `scan-${direction}-invalidation-${setupKey}`, tool: "horizontal_line", anchors: [{ epoch: chartEpoch, price: candidate.invalidationPrice }], color: "#e66a71", width: 1, lineStyle: "dashed", locked: true });
+    if (candidate.confirmationPrice !== null) drawings.push({ id: `scan-${direction}-confirmation-${setupKey}`, tool: "horizontal_line", anchors: [{ epoch: chartEpoch, price: candidate.confirmationPrice }], color: direction === "RISE" ? "#2bbf91" : "#e58a70", width: 2, lineStyle: "solid", locked: true });
+    if (candidate.targetPrice !== null) drawings.push({ id: `scan-${direction}-target-${setupKey}`, tool: "target_level", anchors: [{ epoch: chartEpoch, price: candidate.targetPrice }], color: "#e0bd68", width: 1, lineStyle: "dashed", locked: true });
   }
   const findings = [
     `Trend is ${trend.toLowerCase()}; swing structure: ${structure}; analysis structure: ${input.analysis.structure}.`,
@@ -268,8 +285,8 @@ export function scanMarketStructure(input: {
     ...marketStructure.zones.map(zone => `${zone.direction} ${zone.kind === "FVG" ? "fair-value gap" : zone.direction === "RISE" ? "demand order block" : "supply order block"} ${zone.low.toFixed(5)}–${zone.high.toFixed(5)}.`),
     "Volume is unavailable from this Deriv candle feed; tick count is not traded volume.",
     /^1HZ|^R_/.test(input.market) ? "Synthetic-index market; forex session weighting is not applied." : "Session weighting is unavailable for this symbol; no session adjustment is applied.",
-    `RISE setup quality ${rise.qualityScore}/100 (uncalibrated confluence score); planned reward/risk ${rise.riskReward?.toFixed(2) ?? "unavailable"}:1.`,
-    `FALL setup quality ${fall.qualityScore}/100 (uncalibrated confluence score); planned reward/risk ${fall.riskReward?.toFixed(2) ?? "unavailable"}:1.`,
+    `RISE technical confluence ${rise.qualityScore}/100; this is not a probability or a guarantee.`,
+    `FALL technical confluence ${fall.qualityScore}/100; this is not a probability or a guarantee.`,
   ];
   return { market: input.market, scannedAt: now, durationMinutes, currentPrice: current, timeframeSeconds: input.timeframeSeconds, tickCount: ticks.length, candleCount: candles.length, analyzedTimeframes: input.analyzedTimeframes ?? [input.timeframeSeconds], trend, support, resistance, structure, marketStructure, momentum, approachingLevel, breakout, reversal, setups: { RISE: rise, FALL: fall }, drawings, findings, expiresAt };
 }

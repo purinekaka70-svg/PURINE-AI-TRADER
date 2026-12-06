@@ -34,52 +34,56 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     .select("id,signal_id,account_id,market_symbol,direction,contract_type,currency,duration_ticks,duration_value,duration_unit,stake,proposal_id,ask_price,offered_payout,status,proposal_expires_at,analysis_snapshot")
     .eq("id", parsed.data.id).eq("user_id", userId).maybeSingle();
   if (error || !trade) return NextResponse.json({ error: "Demo proposal not found." }, { status: 404 });
+  const admin = createAdminClient();
+  const rejectUnusedProposal = async (code: string) => {
+    await admin.rpc("reject_deriv_demo_proposal", { p_trade_id: trade.id, p_user_id: userId, p_error_code: code, p_response: { purchase_sent: false } });
+  };
   if (trade.status !== "proposal_ready" || !trade.proposal_id || !trade.proposal_expires_at || new Date(trade.proposal_expires_at).getTime() <= Date.now()) {
     return NextResponse.json({ error: "This proposal is expired or already submitted. Request a fresh quote; do not retry an uncertain purchase." }, { status: 409 });
   }
   const { data: signal } = await supabase.from("ai_signals").select("id,direction,evaluated_at,evaluated_epoch,timeframe_seconds,duration_minutes,strategy_version,data_verified,outcome").eq("id", trade.signal_id).eq("user_id", userId).maybeSingle();
   const signalAgeMs = signal ? Date.now() - new Date(signal.evaluated_at).getTime() : Number.POSITIVE_INFINITY;
-  if (!signal || !signal.data_verified || signal.outcome || signalAgeMs < -5000 || signalAgeMs > 45000) return NextResponse.json({ error: "Signal is stale, unverified, or resolved. No purchase was sent." }, { status: 422 });
-  if (signal.direction !== trade.direction || trade.contract_type !== (trade.direction === "RISE" ? "CALL" : "PUT") || trade.duration_unit !== "m" || Number(trade.duration_value) !== Number(signal.duration_minutes)) return NextResponse.json({ error: "Proposal direction, contract type, or duration no longer matches the approved signal." }, { status: 422 });
-  const admin = createAdminClient();
+  if (!signal || !signal.data_verified || signal.outcome || signalAgeMs < -5000 || signalAgeMs > 45000) { await rejectUnusedProposal("signal_stale_or_unverified"); return NextResponse.json({ error: "Signal is stale, unverified, or resolved. No purchase was sent; request a fresh scan and quote." }, { status: 422 }); }
+  if (signal.direction !== trade.direction || trade.contract_type !== (trade.direction === "RISE" ? "CALL" : "PUT") || trade.duration_unit !== "m" || Number(trade.duration_value) !== Number(signal.duration_minutes)) { await rejectUnusedProposal("proposal_context_mismatch"); return NextResponse.json({ error: "Proposal direction, contract type, or duration no longer matches the approved signal. No purchase was sent; request a fresh quote." }, { status: 422 }); }
   const { data: calibrationRows, error: calibrationError } = await admin.from("ai_signals").select("direction,outcome,evaluated_epoch")
     .eq("user_id", userId).eq("market_symbol", trade.market_symbol).eq("timeframe_seconds", Number(signal.timeframe_seconds))
     .eq("duration_minutes", Number(signal.duration_minutes)).eq("strategy_version", signal.strategy_version).eq("data_verified", true)
     .in("outcome", ["win", "loss"]).lt("evaluated_epoch", Number(signal.evaluated_epoch))
     .order("evaluated_epoch", { ascending: false }).limit(1000);
-  if (calibrationError) return NextResponse.json({ error: "Historical outcome calibration could not be re-verified. No purchase was sent." }, { status: 503 });
+  if (calibrationError) { await rejectUnusedProposal("calibration_unavailable"); return NextResponse.json({ error: "Historical outcome calibration could not be re-verified. No purchase was sent; request a fresh quote." }, { status: 503 }); }
   const rates = estimateEmpiricalDirectionalRates((calibrationRows ?? []).map(row => ({ direction: row.direction as "RISE" | "FALL" | "WAIT", outcome: row.outcome as "win" | "loss" | "neutral" | null, evaluatedEpoch: Number(row.evaluated_epoch) })), Number(signal.duration_minutes), Number(signal.evaluated_epoch));
   const tradeDirection = trade.direction as "RISE" | "FALL";
   const rate = rates[tradeDirection];
   const ev = rate.calibrated ? evaluateFixedPayoutExpectedValue({ probabilityLowerBound: rate.lowerBound95!, stake: Number(trade.ask_price), payout: Number(trade.offered_payout) }) : null;
   const analysisSnapshot = trade.analysis_snapshot && typeof trade.analysis_snapshot === "object" ? trade.analysis_snapshot as Record<string, unknown> : {};
   const manualDemo = analysisSnapshot.execution_mode === "MANUAL";
-  if ((rate.calibrated && !ev?.positive) || (!rate.calibrated && !manualDemo)) return NextResponse.json({ error: rate.calibrated ? "The current proposal has negative conservative expected value at Deriv's payout. No purchase was sent." : "Historical outcomes are uncalibrated. Only a manually confirmed Demo entry can proceed; automatic purchase was not sent." }, { status: 422 });
+  if ((rate.calibrated && !ev?.positive) || (!rate.calibrated && !manualDemo)) { await rejectUnusedProposal("payout_value_or_calibration_block"); return NextResponse.json({ error: rate.calibrated ? "The current proposal has negative conservative expected value at Deriv's payout. No purchase was sent; wait for a new signal." : "Historical outcomes are uncalibrated. Only a manually confirmed Demo entry can proceed; automatic purchase was not sent." }, { status: 422 }); }
   let authoritative;
   try { authoritative = await fetchAuthoritativeDerivDecision(trade.market_symbol, Number(signal.timeframe_seconds ?? 60), Number(signal.duration_minutes ?? 1)); }
-  catch { return NextResponse.json({ error: "Fresh authoritative Deriv analysis is unavailable. No purchase was sent." }, { status: 502 }); }
+  catch { await rejectUnusedProposal("fresh_analysis_unavailable"); return NextResponse.json({ error: "Fresh authoritative Deriv analysis is unavailable. No purchase was sent; scan again before placing another order." }, { status: 502 }); }
   const currentSetup = authoritative.decision.direction === "RISE" || authoritative.decision.direction === "FALL" ? authoritative.marketScan?.setups[authoritative.decision.direction] : null;
-  if (!authorizeTradeDirection({ decision: authoritative.decision.direction, requested: trade.direction, entryStatus: currentSetup?.status, fresh: signalAgeMs >= -5000 && signalAgeMs <= 45000 && Date.now() < new Date(authoritative.decision.expiresAt).getTime(), dataVerified: authoritative.decision.apiVerification === "VERIFIED" && signal.direction === trade.direction, risk: authoritative.analysis.risk })) return NextResponse.json({
+  if (!authorizeTradeDirection({ decision: authoritative.decision.direction, requested: trade.direction, entryStatus: currentSetup?.status, fresh: signalAgeMs >= -5000 && signalAgeMs <= 45000 && Date.now() < new Date(authoritative.decision.expiresAt).getTime(), dataVerified: authoritative.decision.apiVerification === "VERIFIED" && signal.direction === trade.direction, risk: authoritative.analysis.risk })) { await rejectUnusedProposal("market_signal_changed"); return NextResponse.json({
     error: `The latest verified ${Number(signal.duration_minutes)}-minute scan changed before purchase. Current direction: ${authoritative.decision.direction}; entry: ${currentSetup?.status ?? "not confirmed"}. No purchase was sent.`,
     marketMoved: true,
     currentDirection: authoritative.decision.direction,
     currentEntryStatus: currentSetup?.status ?? null,
     currentPrice: authoritative.currentPrice,
     evaluatedAt: authoritative.decision.evaluatedAt,
-  }, { status: 409, headers: { "Cache-Control": "private, no-store" } });
+  }, { status: 409, headers: { "Cache-Control": "private, no-store" } }); }
   const cookieStore = await cookies();
   const encoded = cookieStore.get(DERIV_TOKEN_COOKIE)?.value;
   const auth = encoded ? openDerivToken(encoded) : null;
-  if (!auth || auth.subject !== userId) return NextResponse.json({ error: "Reconnect your Deriv account before confirming this Demo purchase." }, { status: 401 });
+  if (!auth || auth.subject !== userId) { await rejectUnusedProposal("deriv_reconnect_required"); return NextResponse.json({ error: "Reconnect your Deriv account before placing another Demo order. The old quote was cancelled." }, { status: 401 }); }
   const accountsResponse = await fetch("https://api.derivws.com/trading/v1/options/accounts", { headers: { authorization: `Bearer ${auth.token}`, accept: "application/json" }, cache: "no-store", signal: AbortSignal.timeout(12000) });
-  if (!accountsResponse.ok) return NextResponse.json({ error: "Deriv account could not be re-verified. No purchase was sent." }, { status: 502 });
+  if (!accountsResponse.ok) { await rejectUnusedProposal("demo_account_verification_failed"); return NextResponse.json({ error: "Deriv account could not be re-verified. No purchase was sent; reconnect and request a fresh quote." }, { status: 502 }); }
   const account = parseVerifiedDerivAccounts(await accountsResponse.json()).find(item => item.account_id === trade.account_id);
   if (!account || !(account.account_type?.toLowerCase() === "demo" || account.type?.toLowerCase() === "demo" || account.is_virtual === true) || account.currency !== trade.currency) {
-    return NextResponse.json({ error: "The selected account is not currently verified as the same Demo account and currency. No purchase was sent." }, { status: 403 });
+    await rejectUnusedProposal("demo_account_mismatch");
+    return NextResponse.json({ error: "The selected account is not currently verified as the same Demo account and currency. No purchase was sent; select the connected Demo account and request a fresh quote." }, { status: 403 });
   }
 
   const { data: begun, error: beginError } = await admin.rpc("begin_deriv_demo_purchase_guarded", { p_trade_id: trade.id, p_user_id: userId });
-  if (beginError || begun !== true) return NextResponse.json({ error: "Demo risk settings are stopped, the proposal expired, or it was already submitted. No purchase was sent." }, { status: 409 });
+  if (beginError || begun !== true) { await rejectUnusedProposal("demo_purchase_preflight_blocked"); return NextResponse.json({ error: "Demo risk settings blocked this order, the quote expired, or it was already submitted. No purchase was sent; review risk settings and request a fresh quote." }, { status: 409 }); }
 
   let socket: WebSocket | null = null;
   try {

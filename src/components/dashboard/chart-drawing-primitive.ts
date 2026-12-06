@@ -102,11 +102,19 @@ export class ChartDrawingPrimitive implements ISeriesPrimitive<Time> {
       const points = drawing.anchors.map(anchor => this.coords(anchor));
       if (points.some(value => value === null)) continue;
       const automatic = this.automaticDrawings.includes(drawing);
-      this.drawOne(ctx, drawing, points as Point[], width, height, drawing.id === this.selectedId && this.drawings.some(item => item.id === drawing.id), !automatic);
+      this.drawOne(ctx, drawing, points as Point[], width, height, drawing.id === this.selectedId && this.drawings.some(item => item.id === drawing.id), true, automatic ? this.automaticLabel(drawing.id) : undefined);
     }
   }
 
-  private drawOne(ctx: CanvasRenderingContext2D, drawing: ChartDrawing, points: Point[], width: number, height: number, selected: boolean, showLabel = true) {
+  private automaticLabel(id: string) {
+    const setup = /^scan-(RISE|FALL)-(zone|confirmation|invalidation|target)-/.exec(id);
+    if (setup) return `${setup[1]} ${({ zone: "ENTRY ZONE", confirmation: "CONFIRM", invalidation: "STOP", target: "TARGET" } as const)[setup[2] as "zone" | "confirmation" | "invalidation" | "target"]}`;
+    if (id.startsWith("scan-bullish")) return "BULLISH STRUCTURE BREAK";
+    if (id.startsWith("scan-bearish")) return "BEARISH STRUCTURE BREAK";
+    return undefined;
+  }
+
+  private drawOne(ctx: CanvasRenderingContext2D, drawing: ChartDrawing, points: Point[], width: number, height: number, selected: boolean, showLabel = true, customLabel?: string) {
     if (!points.length) return;
     const [a, b, c] = points;
     const { tool, color, lineStyle } = drawing;
@@ -132,7 +140,8 @@ export class ChartDrawingPrimitive implements ISeriesPrimitive<Time> {
 
     if (["horizontal_line", "support_level", "resistance_level", "stop_level", "target_level"].includes(tool)) {
       line({ x: 0, y: a.y }, { x: width, y: a.y });
-      if (tool !== "horizontal_line" && showLabel) label(tool.replaceAll("_", " ").toUpperCase(), 8, a.y);
+      if (showLabel && customLabel) label(customLabel, 8, a.y);
+      else if (tool !== "horizontal_line" && showLabel) label(tool.replaceAll("_", " ").toUpperCase(), 8, a.y);
     } else if (tool === "vertical_line") line({ x: a.x, y: 0 }, { x: a.x, y: height });
     else if (tool === "horizontal_ray") line(a, { x: width, y: a.y });
     else if (points.length >= 2 && ["trend_line", "ray", "extended_line", "arrow"].includes(tool)) {
@@ -156,7 +165,8 @@ export class ChartDrawingPrimitive implements ISeriesPrimitive<Time> {
         const percent = drawing.anchors[0].price ? delta / drawing.anchors[0].price * 100 : 0;
         label(`${delta >= 0 ? "+" : ""}${delta.toFixed(4)} (${percent >= 0 ? "+" : ""}${percent.toFixed(2)}%)`, b.x, b.y);
       } else rect(a, b, true);
-      if (showLabel && ["entry_zone", "horizontal_zone"].includes(tool)) label(tool.replaceAll("_", " ").toUpperCase(), Math.min(a.x, b.x), Math.min(a.y, b.y));
+      if (showLabel && customLabel) label(customLabel, Math.min(a.x, b.x), Math.min(a.y, b.y));
+      else if (showLabel && ["entry_zone", "horizontal_zone"].includes(tool)) label(tool.replaceAll("_", " ").toUpperCase(), Math.min(a.x, b.x), Math.min(a.y, b.y));
       if (showLabel && tool === "price_time_range") label(`${Math.abs(drawing.anchors[1].epoch - drawing.anchors[0].epoch)}s · Δ ${Math.abs(drawing.anchors[1].price - drawing.anchors[0].price).toFixed(4)}`, b.x, b.y);
       if (showLabel && tool === "date_range") label(`${Math.abs(drawing.anchors[1].epoch - drawing.anchors[0].epoch)}s`, Math.min(a.x, b.x), 20);
     } else if (points.length >= 2 && ["circle", "ellipse"].includes(tool)) {

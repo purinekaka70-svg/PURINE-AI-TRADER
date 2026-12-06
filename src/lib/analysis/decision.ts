@@ -116,7 +116,7 @@ export function promoteConfirmedBiasEntry(
     direction: bias,
     riskAssessment: { ...riskAssessment, executionEligible: false },
     rejectionReasons: [],
-    explanation: "A bounded " + bias.toLowerCase() + " entry is confirmed by the candle, momentum, entry zone, and timeframe checks. Demo execution still requires account risk approval.",
+    explanation: "The current-quote " + bias.toLowerCase() + " forecast passed momentum, chart-context, timeframe, and risk checks. Demo execution still requires account risk approval.",
   };
 }
 

@@ -346,6 +346,7 @@ test("Deriv orders are explicitly Demo-only and use a validated proposal ID", ()
   const purchase = readFileSync(join(process.cwd(), "src/app/api/deriv/demo/trades/[id]/purchase/route.ts"), "utf8");
   const transport = readFileSync(join(process.cwd(), "src/lib/deriv/demo-ws.ts"), "utf8");
   const recovery = readFileSync(join(process.cwd(), "src/app/api/deriv/demo/trades/[id]/route.ts"), "utf8");
+  const rejectProposal = readFileSync(join(process.cwd(), "supabase/migrations/20261206110000_reject_unsubmitted_demo_proposals.sql"), "utf8");
   assert.match(execution, /openDerivDemoSocket\(auth\.token, account\.account_id\)/);
   assert.match(execution, /account_type\?\.toLowerCase\(\) === "demo"/);
   assert.match(execution, /intent: z\.literal\("quote"\)/);
@@ -354,6 +355,8 @@ test("Deriv orders are explicitly Demo-only and use a validated proposal ID", ()
   assert.match(purchase, /begin_deriv_demo_purchase/);
   assert.match(purchase, /buy: trade\.proposal_id, price: Number\(trade\.ask_price\)/);
   assert.match(purchase, /trade\.status !== "proposal_ready"/);
+  assert.match(purchase, /reject_deriv_demo_proposal/);
+  assert.match(rejectProposal, /status = 'rejected'[\s\S]*?status = 'proposal_ready'[\s\S]*?contract_id is null/i);
   assert.match(execution, /openDerivPublicSocket\(\)/);
   assert.match(execution, /ticks_history: signal\.market_symbol/);
   assert.match(recovery, /statement: 1, action_type: "buy"/);
@@ -401,6 +404,7 @@ test("Trade scan uses verified Deriv analysis and only enables a fresh matching 
   assert.match(terminal, /SCAN MARKET/);
   assert.match(terminal, /freshScan\.direction !== "WAIT"/);
   assert.match(terminal, /activeEntryDrawing/);
+  assert.match(terminal, /restoredScan\.scannedAt/);
   assert.match(terminal, /const forecastDirection = freshScan\?\.direction/);
   assert.match(terminal, /entryZoneExplanation/);
   assert.match(terminal, /shortTermBias/);
@@ -572,6 +576,7 @@ test("simplified workspace keeps four destinations and separates dashboard, acti
 });
 
 test("drawing toolbar exposes every requested tool with the right click count", () => {
+  const mobileStyles = readFileSync(join(process.cwd(), "src/app/chart-tools.css"), "utf8");
   const grouped = DRAWING_GROUPS.flatMap(group => group.tools);
   assert.deepEqual([...new Set(grouped)].sort(), [...DRAWING_TOOLS].sort());
   for (const tool of DRAWING_TOOLS) assert.ok(DRAWING_LABELS[tool].length > 2, `missing tool label: ${tool}`);
@@ -579,6 +584,8 @@ test("drawing toolbar exposes every requested tool with the right click count", 
   for (const tool of ["triangle", "trend_channel", "parallel_channel", "long_position", "short_position"] as DrawingTool[]) assert.equal(drawingPointCount(tool), 3);
   assert.equal(drawingPointCount("trend_line"), 2);
   assert.equal(drawingPointCount("ruler"), 2);
+  assert.match(mobileStyles, /position:fixed;top:50%/);
+  assert.match(mobileStyles, /input\[type=color\]\{width:30px;height:30px\}/);
 });
 
 test("chart series primitive maps drawing anchors, renders and supports hit tests", () => {
@@ -628,6 +635,7 @@ test("saved drawings are user and market scoped, chart anchored, and only contex
   assert.match(chart, /locked/);
   assert.match(chart, /api\/chart\/drawings/);
   assert.match(primitive, /implements ISeriesPrimitive/);
+  assert.match(primitive, /automaticLabel/);
   assert.match(primitive, /useMediaCoordinateSpace/);
   assert.match(decision, /USER_PROVIDED_UNVERIFIED/);
 });
@@ -666,6 +674,9 @@ test("market scanner derives price levels and chart coordinates from verified ca
     assert.ok(drawing.anchors.every(anchor => candles.some(candle => candle.epoch === anchor.epoch) || anchor.epoch === ticks.at(-1)?.epoch));
     assert.equal(drawing.locked, true);
   }
+  for (const drawing of scan.drawings.filter(item => /^scan-(RISE|FALL)-(zone|confirmation|invalidation|target)-/.test(item.id))) {
+    assert.ok(drawing.anchors.every(anchor => candles.some(candle => candle.epoch === anchor.epoch)), `${drawing.id} must use chart candle timestamps`);
+  }
   assert.ok(["POTENTIAL", "APPROACHING", "CONFIRMATION_PENDING", "RETEST_PENDING", "WAIT", "EXPIRED", "INVALIDATED"].includes(scan.setups.RISE.status));
   assert.ok(scan.findings.some(item => item.includes("support")));
   assert.match(terminal, /scanner-forecast/);
@@ -684,7 +695,8 @@ test("a swing setup that price has left is RETEST_PENDING and cannot authorize a
   const scan = scanMarketStructure({ market: "R_100", timeframeSeconds: 60, ticks, candles, analysis, centralDirection: "WAIT", timeframeAligned: false });
   assert.ok(scan);
   assert.equal(scan.setups.FALL.status, "RETEST_PENDING");
-  assert.match(scan.setups.FALL.reason, /moved away from the fall swing zone/i);
+  assert.match(scan.setups.FALL.reason, /moved away from the fall swing reference/i);
+  assert.match(scan.setups.FALL.reason, /retest is not required/i);
   assert.equal(authorizeTradeDirection({ decision: "WAIT", requested: "FALL", entryStatus: scan.setups.FALL.status, fresh: true, dataVerified: true, risk: "low" }), false);
 });
 
@@ -703,14 +715,14 @@ test("market scanner confirms bounded continuation entries when trend alignment 
   assert.ok(scan);
   assert.equal(scan.durationMinutes, 5);
   assert.equal(scan.setups.RISE.status, "CONFIRMED");
-  assert.match(scan.setups.RISE.trigger, /Trend continuation entry near EMA/);
+  assert.match(scan.setups.RISE.trigger, /Current-quote rise forecast/);
   assert.equal(scan.setups.RISE.expiresAt - scan.scannedAt, 300);
   assert.ok((scan.setups.RISE.qualityScore ?? 0) > 0);
   assert.ok((scan.setups.RISE.riskReward ?? 0) > 0);
-  assert.ok(scan.findings.some(item => item.includes("uncalibrated confluence score")));
+  assert.ok(scan.findings.some(item => item.includes("not a probability")));
 });
 
-test("market scanner can confirm a current-price continuation without waiting for the EMA retest zone", () => {
+test("market scanner confirms a live continuation outside the EMA zone without using underlying-price R/R as a fixed-contract gate", () => {
   const candles: CandleObservation[] = [];
   let price = 100;
   for (let i = 0; i < 50; i++) {
@@ -719,6 +731,8 @@ test("market scanner can confirm a current-price continuation without waiting fo
     candles.push({ epoch: 1_700_000_000 + i * 60, open, high: price + 0.005, low: open - 0.005, close: price });
   }
   const ticks: TickObservation[] = Array.from({ length: 60 }, (_, i) => ({ quote: 102.5 + i * 0.01, epoch: 1_700_000_000 + i }));
+  candles[46] = { ...candles[46], high: ticks.at(-1)!.quote + 0.01 };
+  candles[49] = { ...candles[49], open: candles[49].close, close: candles[49].close - 0.005 };
   const raw = analyzeMarketData({ ticks, candles });
   const atr = raw.atr ?? 0.1;
   const current = ticks.at(-1)!.quote;
@@ -731,8 +745,14 @@ test("market scanner can confirm a current-price continuation without waiting fo
   assert.ok(setup.entryHigh !== null && setup.entryHigh >= current);
   assert.ok(setup.invalidationPrice !== null && setup.invalidationPrice < current);
   assert.ok(setup.targetPrice !== null && setup.targetPrice > current);
-  assert.ok((setup.currentRiskReward ?? 0) >= 1.5);
-  assert.match(setup.trigger, /Live rise continuation at/);
+  assert.ok((setup.currentRiskReward ?? 2) > 0 && (setup.currentRiskReward ?? 2) < 1.5);
+  assert.match(setup.trigger, /Current-quote rise forecast/);
+
+  const opposingCandles = [...candles];
+  opposingCandles[49] = { ...opposingCandles[49], open: 103, high: 103.01, low: 102.65, close: 102.7 };
+  const opposed = scanMarketStructure({ market: "R_100", timeframeSeconds: 60, durationMinutes: 5, ticks, candles: opposingCandles, analysis, centralDirection: "RISE", timeframeAligned: true, now: ticks.at(-1)!.epoch });
+  assert.ok(opposed);
+  assert.notEqual(opposed.setups.RISE.status, "CONFIRMED");
 });
 
 test("market structure identifies price imbalance and liquidity sweeps without inventing volume", () => {

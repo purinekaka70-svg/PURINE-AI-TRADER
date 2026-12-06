@@ -17,7 +17,7 @@ export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 const requestSchema = z.object({ intent: z.literal("purchase"), signalId: z.string().uuid(), direction: z.enum(["RISE", "FALL"]), accountId: z.string().regex(/^[A-Za-z0-9_-]{2,64}$/), stake: z.number().finite().min(0.35).max(100000), durationMinutes: z.number().int().refine(value => [1, 2, 5, 10, 15].includes(value)).default(1), executionMode: z.enum(["MANUAL", "AUTOMATION"]).default("MANUAL") });
 const failures: Record<string, string> = {
-  demo_trading_stopped: "Demo execution is disabled or stopped in risk settings.", demo_stake_exceeds_limit: "Stake exceeds the configured demo maximum.", account_not_verified_demo: "The selected account is not verified as a connected Demo account.", signal_not_found: "Signal not found.", signal_not_tradeable: "Only a fresh, low/moderate-risk RISE/FALL analysis can be executed.", signal_already_resolved: "This signal already has a measured outcome.", signal_stale: "Signal is stale. Wait for a new analysis.", signal_already_executed: "This scan was already processed; refresh for a new verified signal.", demo_max_open_reached: "Maximum open demo contracts reached.", demo_daily_trade_limit: "Maximum daily demo trades reached.", demo_daily_loss_limit: "Daily demo loss limit reached.", demo_consecutive_loss_limit: "Consecutive demo loss limit reached.", demo_loss_cooldown: "Demo trading cooldown after a loss is active.", demo_max_drawdown: "Maximum demo drawdown reached.", invalid_duration: "Contract duration is invalid.", contract_direction_mismatch: "Rise/Fall contract type did not match the analysis.", unfavorable_proposal: "Deriv's proposal does not offer a positive payout above stake.",
+  demo_trading_stopped: "Demo execution is disabled or stopped in risk settings.", demo_stake_exceeds_limit: "Order stake is above your current Demo maximum. Lower the stake or adjust Maximum stake under Settings → Demo risk limits.", account_not_verified_demo: "The selected account is not verified as a connected Demo account.", signal_not_found: "Signal not found.", signal_not_tradeable: "Only a fresh, low/moderate-risk RISE/FALL analysis can be executed.", signal_already_resolved: "This signal already has a measured outcome.", signal_stale: "Signal is stale. Wait for a new analysis.", signal_already_executed: "This scan was already processed; refresh for a new verified signal.", demo_max_open_reached: "Maximum open demo contracts reached.", demo_daily_trade_limit: "Maximum daily demo trades reached.", demo_daily_loss_limit: "Daily demo loss limit reached.", demo_consecutive_loss_limit: "Consecutive demo loss limit reached.", demo_loss_cooldown: "Demo trading cooldown after a loss is active.", demo_max_drawdown: "Maximum demo drawdown reached.", invalid_duration: "Contract duration is invalid.", contract_direction_mismatch: "Rise/Fall contract type did not match the analysis.", unfavorable_proposal: "Deriv's proposal does not offer a positive payout above stake.",
 };
 function userSafeError(error: unknown) {
   const message = error instanceof Error ? error.message : "";
@@ -74,6 +74,7 @@ export async function POST(request: Request) {
   if (!body.ok) return NextResponse.json({ error: body.reason === "too_large" ? "Demo order request is too large." : "Invalid JSON body." }, { status: body.reason === "too_large" ? 413 : 400 });
   const parsed = requestSchema.safeParse(body.value);
   if (!parsed.success) return NextResponse.json({ error: "Invalid Demo order request." }, { status: 400 });
+  const requestedStake = Math.round(parsed.data.stake * 100) / 100;
   const cookieStore = await cookies();
   const encodedToken = cookieStore.get(DERIV_TOKEN_COOKIE)?.value;
   const auth = encodedToken ? openDerivToken(encodedToken) : null;
@@ -115,6 +116,16 @@ export async function POST(request: Request) {
   const isDemo = account?.account_type?.toLowerCase() === "demo" || account?.type?.toLowerCase() === "demo" || account?.is_virtual === true;
   if (!account || !isDemo) return NextResponse.json({ error: "Selected account is not verified as Demo. No order was sent." }, { status: 403 });
   if (!account.currency) return NextResponse.json({ error: "Deriv did not verify the Demo account currency." }, { status: 422 });
+
+  const { data: riskSettings, error: riskSettingsError } = await supabase.from("deriv_demo_risk_settings")
+    .select("max_stake").eq("user_id", userId).maybeSingle();
+  if (riskSettingsError) return NextResponse.json({ error: "Could not verify your Demo stake limit. No order was sent." }, { status: 503 });
+  const maxStake = Number(riskSettings?.max_stake ?? 2);
+  if (!Number.isFinite(maxStake) || requestedStake > maxStake) return NextResponse.json({
+    error: `Requested stake ${account.currency} ${requestedStake.toFixed(2)} exceeds your Demo maximum of ${account.currency} ${Number.isFinite(maxStake) ? maxStake.toFixed(2) : "unavailable"}. Raise Maximum stake in Settings → Demo risk limits, or enter a smaller stake. No order was sent.`,
+    code: "demo_stake_exceeds_limit",
+    maxStake: Number.isFinite(maxStake) ? maxStake : null,
+  }, { status: 422 });
 
   if (Date.now() - new Date(signal.evaluated_at).getTime() > 45000) return NextResponse.json({ error: "Signal is stale. No Demo order was sent." }, { status: 422 });
   let marketSocket: WebSocket | null = null;
@@ -159,7 +170,6 @@ export async function POST(request: Request) {
     const supported = offeredContracts.some(item => object(item)?.contract_type === contractType);
     if (!supported) return NextResponse.json({ error: `Deriv does not currently offer ${contractType} for this symbol on the selected Demo account.` }, { status: 422 });
 
-    const requestedStake = Math.round(parsed.data.stake * 100) / 100;
     const proposalMessage = await requestDerivMessage(socket, {
       proposal: 1, amount: requestedStake, basis: "stake", contract_type: contractType, currency: account.currency,
       duration: parsed.data.durationMinutes, duration_unit: "m", underlying_symbol: signal.market_symbol,
@@ -168,6 +178,7 @@ export async function POST(request: Request) {
     const proposalId = typeof proposal?.id === "string" ? proposal.id : "";
     const askPrice = Number(proposal?.ask_price), payout = Number(proposal?.payout);
     if (!/^[\w-]{32,128}$/.test(proposalId) || !Number.isFinite(askPrice) || askPrice <= 0 || askPrice > requestedStake + 0.01 || !Number.isFinite(payout) || payout <= askPrice) return NextResponse.json({ error: "Deriv's fresh proposal failed stake/payout validation. No order was sent." }, { status: 422 });
+    if (askPrice > maxStake) return NextResponse.json({ error: `Deriv quoted ${account.currency} ${askPrice.toFixed(2)}, above your Demo maximum of ${account.currency} ${maxStake.toFixed(2)}. Raise Maximum stake in Settings → Demo risk limits or lower the requested stake. No order was sent.`, code: "demo_stake_exceeds_limit", maxStake }, { status: 422 });
 
     const safeProposal = { id: proposalId, ask_price: askPrice, payout, spot: Number.isFinite(Number(proposal?.spot)) ? Number(proposal?.spot) : null, spot_time: Number.isFinite(Number(proposal?.spot_time)) ? Number(proposal?.spot_time) : null };
     const payoutAnalysis = historicalRate.calibrated

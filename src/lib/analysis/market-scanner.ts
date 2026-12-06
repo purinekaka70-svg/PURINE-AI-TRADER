@@ -83,14 +83,18 @@ function setup(direction: "RISE" | "FALL", input: {
   const candleConfirms = direction === "RISE"
     ? latest.close > latest.open && (latest.close > previous.high || (previous.close < previous.open && latest.close >= previous.open && latest.open <= previous.close))
     : latest.close < latest.open && (latest.close < previous.low || (previous.close > previous.open && latest.open >= previous.close && latest.close <= previous.open));
+  const continuationConfirms = direction === "RISE"
+    ? latest.close > latest.open && analysis.emaFast !== null && analysis.emaSlow !== null && analysis.emaFast > analysis.emaSlow && (analysis.momentumBps ?? 0) > 0
+    : latest.close < latest.open && analysis.emaFast !== null && analysis.emaSlow !== null && analysis.emaFast < analysis.emaSlow && (analysis.momentumBps ?? 0) < 0;
+  const priceConfirms = direction === "RISE" ? current >= confirmationPrice : current <= confirmationPrice;
   const priceSign = Math.sign(analysis.momentumBps ?? 0);
   const invalidated = direction === "RISE" ? current <= invalidationPrice : current >= invalidationPrice;
   const alreadyPassed = direction === "RISE" ? current > zoneHigh + atr * 0.65 : current < zoneLow - atr * 0.65;
   const near = current >= zoneLow - atr * 0.35 && current <= zoneHigh + atr * 0.35;
-  const confirmed = !invalidated && !alreadyPassed && near && current * sign >= confirmationPrice * sign && candleConfirms
+  const confirmed = !invalidated && !alreadyPassed && near && priceConfirms && (candleConfirms || continuationConfirms)
     && priceSign === sign && centralDirection === direction && timeframeAligned && analysis.risk !== "high" && analysis.risk !== "unassessed";
-  const status: EntrySetup["status"] = invalidated ? "INVALIDATED" : alreadyPassed ? "EXPIRED" : confirmed ? "CONFIRMED" : near && candleConfirms ? "CONFIRMATION_PENDING" : near ? "APPROACHING" : "POTENTIAL";
-  const reason = status === "CONFIRMED" ? "Price is in the planned zone; the latest candle, momentum, central decision, and higher-timeframe check agree."
+  const status: EntrySetup["status"] = invalidated ? "INVALIDATED" : alreadyPassed ? "EXPIRED" : confirmed ? "CONFIRMED" : near && (candleConfirms || continuationConfirms) ? "CONFIRMATION_PENDING" : near ? "APPROACHING" : "POTENTIAL";
+  const reason = status === "CONFIRMED" ? "Price is in the planned zone; a confirming reversal or trend-continuation candle, momentum, central decision, and higher-timeframe check agree."
     : status === "INVALIDATED" ? "Price crossed the setup invalidation level."
       : status === "EXPIRED" ? "Price has moved beyond the planned entry zone; do not chase this setup."
         : status === "APPROACHING" ? "Price is approaching the level; candle and central confirmation are still required."

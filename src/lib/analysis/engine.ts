@@ -95,6 +95,8 @@ export function analyzeMarketData(input: { ticks: TickObservation[]; candles: Ca
   if(!reasons.length&&ticks.length>=40&&candles.length>=30&&aligned){
     if(signs[0]>0&&structure==="higher-high breakout"&&rsi14!==null&&rsi14<75) evidence.push("Trend and candle structure agree on upward pressure.");
     else if(signs[0]<0&&structure==="lower-low breakdown"&&rsi14!==null&&rsi14>25) evidence.push("Trend and candle structure agree on downward pressure.");
+    else if (signs[0] > 0 && rsi14 !== null && rsi14 < 75 && emaFast! > emaSlow! && closes.at(-1)! >= emaFast! && momentumBps! > 0) evidence.push("Tick momentum and candle averages confirm upward continuation.");
+    else if (signs[0] < 0 && rsi14 !== null && rsi14 > 25 && emaFast! < emaSlow! && closes.at(-1)! <= emaFast! && momentumBps! < 0) evidence.push("Tick momentum and candle averages confirm downward continuation.");
     else reasons.push("A candle structure confirmation is missing.");
   }
   if(reasons.length)rejectionReasons.push(...reasons);

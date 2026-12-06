@@ -23,8 +23,15 @@ export function analyzeAcrossTimeframes(input: {
   const alignedTimeframes = trends.filter(item => item.direction === analysis.direction).map(item => item.timeframeSeconds);
   const conflictTimeframes = trends.filter(item => item.direction !== analysis.direction).map(item => item.timeframeSeconds);
   const unavailableTimeframes = Object.keys(input.candlesByTimeframe).map(Number).filter(value => value !== input.primaryTimeframe && !trends.some(item => item.timeframeSeconds === value));
-  const timeframeConfirmation: TimeframeConfirmation = analysis.direction === "WAIT" || conflictTimeframes.length
-    ? { status: conflictTimeframes.length ? "CONFLICT" : "INSUFFICIENT", alignedTimeframes, conflictTimeframes, unavailableTimeframes }
-    : { status: alignedTimeframes.length >= 2 ? "ALIGNED" : "INSUFFICIENT", alignedTimeframes, conflictTimeframes, unavailableTimeframes };
+  // An unavailable/sideways longer horizon is not a conflict. Require a
+  // majority of the horizons that actually produced a direction, and fail
+  // closed only when a directional higher-timeframe trend opposes the setup.
+  const directionalTimeframes = alignedTimeframes.length + conflictTimeframes.length;
+  // Larger horizons often have no clean EMA/MACD trend during a range. Treat
+  // those as neutral; a clear opposing majority is the blocking condition.
+  const enoughDirectionalEvidence = alignedTimeframes.length >= Math.ceil(directionalTimeframes / 2);
+  const timeframeConfirmation: TimeframeConfirmation = analysis.direction === "WAIT" || conflictTimeframes.length > alignedTimeframes.length
+    ? { status: conflictTimeframes.length > alignedTimeframes.length ? "CONFLICT" : "INSUFFICIENT", alignedTimeframes, conflictTimeframes, unavailableTimeframes }
+    : { status: enoughDirectionalEvidence ? "ALIGNED" : "INSUFFICIENT", alignedTimeframes, conflictTimeframes, unavailableTimeframes };
   return { analysis, timeframeAnalyses, timeframeConfirmation };
 }

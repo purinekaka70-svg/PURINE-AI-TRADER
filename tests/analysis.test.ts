@@ -920,6 +920,9 @@ test("Trade monitoring repeats verified scans and submits the selected stake dir
   assert.match(terminal, /REVIEW ENTRY/);
   assert.match(terminal, /intent: "purchase"/);
   assert.doesNotMatch(terminal, /confirmDemoPurchase|CONFIRM DEMO/);
+  assert.match(terminal, /scanResult\.structure\.expiresAt > Date\.now\(\) \/ 1000/);
+  assert.match(terminal, /const chartAutomaticDrawings = \[\.\.\.\(visibleScan\?\.structure\?\.drawings \?\? \[\]\), \.\.\.currentEntryDrawing\]/);
+  assert.match(terminal, /automaticDrawings=\{chartAutomaticDrawings\}/);
   assert.match(evaluation, /fetchDerivMultiTimeframeData/);
   assert.match(evaluation, /scanMarketStructure/);
   assert.match(evaluation, /market_scans/);

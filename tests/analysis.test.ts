@@ -11,6 +11,7 @@ import { DRAWING_GROUPS, DRAWING_LABELS, DRAWING_TOOLS, drawingPointCount, type 
 import { readUserMarketAnnotations } from "../src/lib/chart/drawings.ts";
 import { ChartDrawingPrimitive } from "../src/components/dashboard/chart-drawing-primitive.ts";
 import { evaluateSetupOutcome, scanMarketStructure } from "../src/lib/analysis/market-scanner.ts";
+import { analyzeMarketStructure } from "../src/lib/analysis/market-structure.ts";
 
 function fixture() {
   const candles: CandleObservation[] = [];
@@ -269,8 +270,9 @@ test("Trade scan uses verified Deriv analysis and only enables a fresh matching 
   assert.match(terminal, /executeDemo\(freshScan\.signalId, freshScan\.direction/);
   assert.match(terminal, /useState\(5\)/);
   assert.match(terminal, /\[5, 10, 15\]\.map\(value/);
-  assert.match(terminal, /Auto scan every 15 seconds/);
-  assert.match(terminal, /ENABLE ENTRY ALERTS/);
+  assert.match(terminal, /Auto scans every 15 seconds/);
+  assert.doesNotMatch(terminal, /MONITOR FOR ENTRY|ENABLE ENTRY ALERTS|scanner-monitor-button/);
+  assert.match(terminal, /setEntryAlert\(Boolean\(alertKey && visualAgrees/);
   assert.match(terminal, /if \(result\.marketMoved\) await scanMarket\(\)/);
   assert.match(execution, /currentDirection: authoritative\.decision\.direction/);
   assert.match(evaluate, /outcome_horizon_seconds: parsed\.data\.durationMinutes \* 60/);
@@ -543,6 +545,54 @@ test("market scanner confirms bounded continuation entries when trend alignment 
   assert.equal(scan.setups.RISE.status, "CONFIRMED");
   assert.match(scan.setups.RISE.trigger, /Trend continuation entry near EMA/);
   assert.equal(scan.setups.RISE.expiresAt - scan.scannedAt, 300);
+  assert.ok((scan.setups.RISE.qualityScore ?? 0) > 0);
+  assert.ok((scan.setups.RISE.riskReward ?? 0) > 0);
+  assert.ok(scan.findings.some(item => item.includes("uncalibrated confluence score")));
+});
+
+test("market structure identifies price imbalance and liquidity sweeps without inventing volume", () => {
+  const candles: CandleObservation[] = Array.from({ length: 20 }, (_, index) => {
+    const price = 100 + (index % 4) * 0.1;
+    return { epoch: 1_700_000_000 + index * 60, open: price, high: price + 0.15, low: price - 0.15, close: price + 0.03 };
+  });
+  candles[17] = { ...candles[17], high: 100.2 };
+  candles[18] = { ...candles[18], high: 100.5, low: 99.9 };
+  candles[19] = { ...candles[19], open: 100.7, high: 101.5, low: 101, close: 101.3 };
+  const imbalance = analyzeMarketStructure(candles, 0.5);
+  assert.ok(imbalance.zones.some(zone => zone.kind === "FVG" && zone.direction === "RISE"));
+
+  candles[15] = { ...candles[15], high: 102, low: 99.8, close: 100.2 };
+  candles[18] = { ...candles[18], high: 101, low: 99.9, close: 100.1 };
+  candles[19] = { ...candles[19], open: 100.2, high: 102.5, low: 99.9, close: 101.8 };
+  const sweep = analyzeMarketStructure(candles, 0.5);
+  assert.equal(sweep.sweep, "BUY_SIDE");
+
+  const declining: CandleObservation[] = Array.from({ length: 20 }, (_, index) => {
+    const price = 110 - index * 0.15;
+    return { epoch: 1_700_100_000 + index * 60, open: price, high: price + 0.1, low: price - 0.1, close: price };
+  });
+  declining[3] = { ...declining[3], high: 111 };
+  declining[8] = { ...declining[8], high: 110 };
+  declining[13] = { ...declining[13], high: 109 };
+  declining[5] = { ...declining[5], low: 107 };
+  declining[10] = { ...declining[10], low: 105 };
+  declining[15] = { ...declining[15], low: 103 };
+  declining[18] = { ...declining[18], open: 108, high: 108.1, low: 107.7, close: 107.8 };
+  declining[19] = { ...declining[19], open: 110, high: 112.2, low: 109.9, close: 112 };
+  const choch = analyzeMarketStructure(declining, 1);
+  assert.equal(choch.priorTrend, "BEARISH");
+  assert.equal(choch.break, "BULLISH_CHOCH");
+  assert.ok(choch.breakPrice !== null && choch.breakEpoch !== null);
+  assert.ok(choch.zones.some(zone => zone.kind === "ORDER_BLOCK" && zone.direction === "RISE"));
+
+  const equalLevels: CandleObservation[] = Array.from({ length: 35 }, (_, index) => {
+    const phase = index % 5;
+    const price = 101 + Math.floor(index / 5) * 0.01;
+    return { epoch: 1_700_200_000 + index * 60, open: price, high: phase === 2 ? 102 : price + 0.1, low: phase === 4 ? 99 : price - 0.1, close: price };
+  });
+  const clustered = analyzeMarketStructure(equalLevels, 1);
+  assert.ok(clustered.liquidity.some(level => level.direction === "FALL" && level.touches >= 2));
+  assert.ok(clustered.liquidity.some(level => level.direction === "RISE" && level.touches >= 2));
 });
 
 test("end-to-end verified trend inputs produce bounded RISE and FALL entries without RSI-only WAIT vetoes", () => {
@@ -615,7 +665,7 @@ test("Trade monitoring repeats verified central scans and retains manual purchas
   assert.match(terminal, /setInterval\(\(\) => void run\(\), 15_000\)/);
   assert.match(terminal, /pageMode !== "trade" \|\| status !== "connected"/);
   assert.match(terminal, /scanInFlightRef\.current/);
-  assert.match(terminal, /ENABLE ENTRY ALERTS/);
+  assert.doesNotMatch(terminal, /MONITOR FOR ENTRY|ENABLE ENTRY ALERTS|scanner-monitor-button/);
   assert.match(terminal, /REVIEW ENTRY/);
   assert.match(terminal, /confirmDemoPurchase\(\)/);
   assert.match(evaluation, /fetchDerivMultiTimeframeData/);

@@ -19,6 +19,9 @@ end;
 $$;
 
 alter table public.deriv_demo_contracts
+  drop constraint if exists deriv_demo_contracts_contract_type_values_check;
+
+alter table public.deriv_demo_contracts
   add constraint deriv_demo_contracts_contract_type_values_check
   check (contract_type in ('CALL', 'PUT'));
 

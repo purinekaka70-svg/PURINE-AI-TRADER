@@ -34,7 +34,7 @@ test("Deriv Rise/Fall contracts map direction to the API payout rules", () => {
   assert.equal(derivContractTypeForDirection("FALL"), "CALL");
   const quoteRoute = readFileSync(join(process.cwd(), "src/app/api/deriv/demo/trades/route.ts"), "utf8");
   const purchaseRoute = readFileSync(join(process.cwd(), "src/app/api/deriv/demo/trades/[id]/purchase/route.ts"), "utf8");
-  const mappingMigration = readFileSync(join(process.cwd(), "supabase/migrations/20261206100000_correct_rise_fall_contract_mapping.sql"), "utf8");
+  const mappingMigration = readFileSync(join(process.cwd(), "supabase/migrations/20261206220000_enforce_rise_fall_contract_mapping.sql"), "utf8");
   assert.match(quoteRoute, /derivContractTypeForDirection\(signalDirection\)/);
   assert.match(purchaseRoute, /trade\.contract_type !== derivContractTypeForDirection\(trade\.direction\)/);
   assert.match(mappingMigration, /when 'RISE' then 'PUT' when 'FALL' then 'CALL'/);

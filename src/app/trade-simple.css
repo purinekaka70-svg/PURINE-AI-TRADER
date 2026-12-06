@@ -90,3 +90,40 @@
   .trade-chart-panel .candle-chart-wrap{margin:7px 0}
   .trade-workspace-grid{gap:9px}
 }
+/* Phone layout: keep the ticket readable above the fixed bottom navigation. */
+@media(max-width:760px){
+  .trade-content{padding:8px 10px calc(92px + env(safe-area-inset-bottom));gap:10px}
+  .trade-workspace-grid,.trade-order-panel{width:100%;min-width:0;max-width:100%}
+  .trade-chart-panel{min-width:0;padding:9px}
+  .trade-chart-panel .candlestick-chart{height:clamp(280px,42vh,420px);min-height:280px}
+  .trade-order-panel{padding:11px;gap:10px}
+  .trade-order-fields{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px}
+  .trade-field{min-width:0;font-size:10px}
+  .trade-field input,.trade-field select{min-width:0;height:42px;padding-inline:8px;font-size:13px}
+  .trade-scan-button{width:100%;min-width:0;min-height:46px;padding:8px 10px;white-space:normal;line-height:1.3;font-size:10px;letter-spacing:.25px}
+  .market-scanner-card{min-width:0;padding:9px;gap:7px}
+  .market-scanner-head{align-items:flex-start;flex-wrap:wrap}
+  .market-scanner-head small{overflow-wrap:anywhere}
+  .scanner-forecast{min-width:0;flex-wrap:wrap;gap:5px;padding:7px 8px}
+  .scanner-forecast span{flex:1 1 130px;font-size:9px;line-height:1.35}
+  .scanner-forecast small{margin-left:auto}
+  .scanner-levels{grid-template-columns:repeat(3,minmax(0,1fr));gap:5px}
+  .scanner-levels span{min-width:0;padding:6px;font-size:9px}
+  .scanner-levels b{font-size:11px}
+  .trade-ai-decision{min-width:0;padding:10px}
+  .trade-ai-decision>div{align-items:flex-start;gap:8px}
+  .trade-ai-decision>div b{font-size:clamp(16px,5vw,20px);white-space:nowrap}
+  .trade-ai-decision p{font-size:12px;line-height:1.45;overflow-wrap:anywhere}
+  .trade-ai-decision>small{font-size:9px;line-height:1.4;overflow-wrap:anywhere}
+  .trade-entry-plan{font-size:10px;line-height:1.45;overflow-wrap:anywhere}
+  .trade-probability-summary{grid-template-columns:minmax(0,1fr);min-width:0;gap:5px;font-size:9px;line-height:1.4}
+  .trade-probability-summary>*{min-width:0;overflow-wrap:anywhere}
+  .trade-direction-buttons{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:7px}
+  .trade-direction-buttons button{min-width:0;min-height:48px;padding:7px 5px;font-size:9px;line-height:1.25;letter-spacing:.1px;white-space:normal;overflow-wrap:anywhere}
+  .trade-tools-drawer,.trade-screen-panel,.trade-ai-panel,.trade-contracts-panel{min-width:0;padding-inline:10px}
+}
+@media(max-width:360px){
+  .trade-order-fields{grid-template-columns:minmax(0,1fr)}
+  .trade-chart-panel .candlestick-chart{height:280px;min-height:280px}
+  .trade-ai-decision>div{flex-wrap:wrap}
+}

@@ -169,7 +169,7 @@ export function DerivCandlestickChart({ symbol, timeframe, onTimeframeChange, ca
       });
       const series = chart.addSeries(CandlestickSeries, {
         upColor: "#28bd83", downColor: "#e35b5b", borderUpColor: "#28bd83", borderDownColor: "#e35b5b",
-        wickUpColor: "#28bd83", wickDownColor: "#e35b5b", priceLineVisible: true, lastValueVisible: true,
+        wickUpColor: "#28bd83", wickDownColor: "#e35b5b", priceLineVisible: true, lastValueVisible: false,
       });
       const emaSeries = chart.addSeries(LineSeries, { color: "#d6b568", lineWidth: 2, lastValueVisible: false, priceLineVisible: false, visible: showEma });
       chartRef.current = chart;

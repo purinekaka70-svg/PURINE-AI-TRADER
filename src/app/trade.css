@@ -9,3 +9,5 @@
 .trade-probability-summary span{overflow-wrap:anywhere}
 @media(max-width:760px){.trade-probability-summary{font-size:8px}}
 .trade-bias-label{display:block;color:#9aa7a4;font-size:8px;font-weight:700;letter-spacing:.35px}
+
+.trade-entry-plan{display:block;color:#c3d2cd;font-size:10px;font-weight:700;line-height:1.5;padding:7px 9px;border-left:2px solid #e2ad55;background:rgba(226,173,85,.07)}

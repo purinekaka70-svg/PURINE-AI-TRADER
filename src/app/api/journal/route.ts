@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { createClient } from "@/lib/supabase/server";
+import { readSafeJson } from "@/lib/http/safe-json";
 
 export const dynamic = "force-dynamic";
 const entrySchema = z.object({
@@ -35,9 +36,9 @@ export async function POST(request: Request) {
   const supabase = await createClient();
   const subject = await getSubject(supabase);
   if (!subject) return NextResponse.json({ error: "Sign in required." }, { status: 401 });
-  let raw: unknown;
-  try { raw = await request.json(); } catch { return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 }); }
-  const parsed = entrySchema.safeParse(raw);
+  const body = await readSafeJson(request, 8 * 1024);
+  if (!body.ok) return NextResponse.json({ error: body.reason === "too_large" ? "Journal entry is too large." : "Invalid JSON body." }, { status: body.reason === "too_large" ? 413 : 400 });
+  const parsed = entrySchema.safeParse(body.value);
   if (!parsed.success) return NextResponse.json({ error: "Journal entry is invalid. Check its fields and note length." }, { status: 400 });
   if (parsed.data.signalId) {
     const { data: signal } = await supabase.from("ai_signals").select("id").eq("id", parsed.data.signalId).eq("user_id", subject).maybeSingle();

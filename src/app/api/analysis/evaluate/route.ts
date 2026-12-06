@@ -7,6 +7,7 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { fetchDerivMultiTimeframeData } from "@/lib/deriv/public-market";
 import { centralSystemStatus } from "@/lib/analysis/system-status";
 import { evaluateSetupOutcome, scanMarketStructure, type EntrySetup } from "@/lib/analysis/market-scanner";
+import { readSafeJson } from "@/lib/http/safe-json";
 
 export const dynamic = "force-dynamic";
 const payloadSchema = z.object({
@@ -24,9 +25,9 @@ export async function POST(request: Request) {
   const { data: claimsData, error: authError } = await supabase.auth.getClaims();
   const subject = claimsData?.claims?.sub;
   if (authError || !subject) return NextResponse.json({ error: "Sign in required." }, { status: 401 });
-  let raw: unknown;
-  try { raw = await request.json(); } catch { return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 }); }
-  const parsed = payloadSchema.safeParse(raw);
+  const body = await readSafeJson(request, 32 * 1024);
+  if (!body.ok) return NextResponse.json({ error: body.reason === "too_large" ? "Analysis request is too large." : "Invalid JSON body." }, { status: body.reason === "too_large" ? 413 : 400 });
+  const parsed = payloadSchema.safeParse(body.value);
   if (!parsed.success) return NextResponse.json({ error: "Invalid analysis request." }, { status: 400 });
   let admin;
   try { admin = createAdminClient(); } catch { return NextResponse.json({ error: "Trusted server-side Supabase credentials are required to store verified analysis." }, { status: 503 }); }

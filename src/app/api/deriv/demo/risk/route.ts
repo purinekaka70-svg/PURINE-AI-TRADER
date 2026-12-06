@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { createClient } from "@/lib/supabase/server";
+import { readSafeJson } from "@/lib/http/safe-json";
 
 export const dynamic = "force-dynamic";
 const schema = z.object({
@@ -30,9 +31,9 @@ export async function PUT(request: Request) {
   const { data: claims, error: authError } = await supabase.auth.getClaims();
   const userId = claims?.claims?.sub;
   if (authError || !userId) return NextResponse.json({ error: "Sign in required." }, { status: 401 });
-  let raw: unknown;
-  try { raw = await request.json(); } catch { return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 }); }
-  const parsed = schema.safeParse(raw);
+  const body = await readSafeJson(request, 8 * 1024);
+  if (!body.ok) return NextResponse.json({ error: body.reason === "too_large" ? "Risk settings request is too large." : "Invalid JSON body." }, { status: body.reason === "too_large" ? 413 : 400 });
+  const parsed = schema.safeParse(body.value);
   if (!parsed.success) return NextResponse.json({ error: "Demo risk values are outside their permitted ranges." }, { status: 400 });
   if (parsed.data.trading_enabled || !parsed.data.emergency_stop) {
     const { data: accounts, error } = await supabase.from("broker_connections").select("account_type").eq("user_id", userId).eq("broker", "deriv").eq("connection_status", "connected").limit(20);

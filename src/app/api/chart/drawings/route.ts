@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { createClient } from "@/lib/supabase/server";
 import { DRAWING_TOOLS } from "@/lib/chart/drawings";
+import { readSafeJson } from "@/lib/http/safe-json";
 
 export const dynamic = "force-dynamic";
 const symbolSchema = z.string().regex(/^[A-Za-z0-9_]{2,30}$/);
@@ -38,11 +39,9 @@ export async function PUT(request: Request) {
   if (request.headers.get("origin") !== new URL(request.url).origin) return NextResponse.json({ error: "Invalid request origin." }, { status: 403 });
   const auth = await authenticatedClient(request);
   if ("response" in auth) return auth.response;
-  const length = Number(request.headers.get("content-length") ?? 0);
-  if (length > 250_000) return NextResponse.json({ error: "Drawing set is too large." }, { status: 413 });
-  let body: unknown;
-  try { body = await request.json(); } catch { return NextResponse.json({ error: "Invalid drawing data." }, { status: 400 }); }
-  const parsed = collectionSchema.safeParse(body);
+  const body = await readSafeJson(request, 250_000);
+  if (!body.ok) return NextResponse.json({ error: body.reason === "too_large" ? "Drawing set is too large." : "Invalid drawing data." }, { status: body.reason === "too_large" ? 413 : 400 });
+  const parsed = collectionSchema.safeParse(body.value);
   if (!parsed.success) return NextResponse.json({ error: "Drawing data did not pass validation." }, { status: 400 });
   const { data, error } = await auth.supabase.from("chart_drawings").upsert({ user_id: auth.userId, market_symbol: auth.symbol, drawings: parsed.data, updated_at: new Date().toISOString() }, { onConflict: "user_id,market_symbol" }).select("updated_at").single();
   if (error) return NextResponse.json({ error: "Drawings could not be saved." }, { status: 503 });

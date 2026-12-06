@@ -5,6 +5,7 @@ import { analyzeAcrossTimeframes, readUserMarketAnnotations } from "@/lib/analys
 import { createCentralDecision } from "@/lib/analysis/decision";
 import { verifyVisualMarket } from "@/lib/analysis/visual-verification";
 import { fetchDerivMultiTimeframeData } from "@/lib/deriv/public-market";
+import { readSafeJson } from "@/lib/http/safe-json";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 30;
@@ -53,9 +54,9 @@ export async function POST(request: Request) {
   if (authError || !userId) return NextResponse.json({ error: "Sign in required." }, { status: 401 });
   if (!process.env.OPENAI_API_KEY) return NextResponse.json({ error: "Screen analysis is not configured. Add the server-only OPENAI_API_KEY." }, { status: 503 });
 
-  let raw: unknown;
-  try { raw = await request.json(); } catch { return NextResponse.json({ error: "Invalid frame request." }, { status: 400 }); }
-  const parsed = requestSchema.safeParse(raw);
+  const body = await readSafeJson(request, 1_500_000);
+  if (!body.ok) return NextResponse.json({ error: body.reason === "too_large" ? "Screen frame exceeds the 1 MB limit." : "Invalid frame request." }, { status: body.reason === "too_large" ? 413 : 400 });
+  const parsed = requestSchema.safeParse(body.value);
   if (!parsed.success) return NextResponse.json({ error: "Invalid screen frame or market context." }, { status: 400 });
   const { image, expectedSymbol, expectedMarketName, expectedTimeframe, expectedStake, expectedCurrency, expectedDurationMinutes, expectedAccountMode } = parsed.data;
   const imageBytes = Buffer.byteLength(image, "utf8");

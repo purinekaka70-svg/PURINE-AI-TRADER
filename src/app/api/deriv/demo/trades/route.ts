@@ -9,6 +9,7 @@ import { fetchAuthoritativeDerivDecision } from "@/lib/analysis/authoritative-ma
 import { authorizeTradeDirection } from "@/lib/analysis/trade-authorization";
 import { closeDerivSocket, openDerivDemoSocket, openDerivPublicSocket, requestDerivMessage } from "@/lib/deriv/demo-ws";
 import { centralSystemStatus } from "@/lib/analysis/system-status";
+import { readSafeJson } from "@/lib/http/safe-json";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -62,9 +63,9 @@ export async function POST(request: Request) {
   const { data: claims, error: authError } = await supabase.auth.getClaims();
   const userId = claims?.claims?.sub;
   if (authError || !userId) return NextResponse.json({ error: "Sign in required." }, { status: 401 });
-  let raw: unknown;
-  try { raw = await request.json(); } catch { return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 }); }
-  const parsed = requestSchema.safeParse(raw);
+  const body = await readSafeJson(request, 4 * 1024);
+  if (!body.ok) return NextResponse.json({ error: body.reason === "too_large" ? "Demo order request is too large." : "Invalid JSON body." }, { status: body.reason === "too_large" ? 413 : 400 });
+  const parsed = requestSchema.safeParse(body.value);
   if (!parsed.success) return NextResponse.json({ error: "Invalid Demo order request." }, { status: 400 });
   const cookieStore = await cookies();
   const encodedToken = cookieStore.get(DERIV_TOKEN_COOKIE)?.value;

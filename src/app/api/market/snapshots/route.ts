@@ -3,6 +3,7 @@ import { z } from "zod";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { fetchDerivMarketData } from "@/lib/deriv/public-market";
+import { readSafeJson } from "@/lib/http/safe-json";
 
 export const dynamic = "force-dynamic";
 const snapshotSchema = z.object({
@@ -18,9 +19,9 @@ export async function POST(request: Request) {
   if (authError || !claims?.sub) return NextResponse.json({ error: "Sign in required." }, { status: 401 });
   let admin;
   try { admin = createAdminClient(); } catch { return NextResponse.json({ error: "Trusted server-side Supabase credentials are required to store verified market data." }, { status: 503 }); }
-  let body: unknown;
-  try { body = await request.json(); } catch { return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 }); }
-  const parsed = snapshotSchema.safeParse(body);
+  const body = await readSafeJson(request, 32 * 1024);
+  if (!body.ok) return NextResponse.json({ error: body.reason === "too_large" ? "Market snapshot request is too large." : "Invalid JSON body." }, { status: body.reason === "too_large" ? 413 : 400 });
+  const parsed = snapshotSchema.safeParse(body.value);
   if (!parsed.success) return NextResponse.json({ error: "Invalid market snapshot batch." }, { status: 400 });
   const now = Math.floor(Date.now() / 1000);
   if (parsed.data.ticks.some(tick => tick.epoch > now + 60 || tick.epoch < now - 7 * 86400)) return NextResponse.json({ error: "Snapshot time is outside the accepted range." }, { status: 400 });

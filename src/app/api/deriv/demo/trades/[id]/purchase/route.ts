@@ -9,6 +9,7 @@ import { closeDerivSocket, openDerivDemoSocket, requestDerivMessage } from "@/li
 import { centralSystemStatus } from "@/lib/analysis/system-status";
 import { fetchAuthoritativeDerivDecision } from "@/lib/analysis/authoritative-market";
 import { authorizeTradeDirection } from "@/lib/analysis/trade-authorization";
+import { readSafeJson } from "@/lib/http/safe-json";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -17,8 +18,9 @@ function object(value: unknown): Record<string, unknown> | null { return value &
 
 export async function POST(request: Request, context: { params: Promise<{ id: string }> }) {
   if (request.headers.get("origin") !== new URL(request.url).origin) return NextResponse.json({ error: "Invalid request origin." }, { status: 403 });
-  let confirmation: unknown;
-  try { confirmation = await request.json(); } catch { return NextResponse.json({ error: "Explicit manual purchase confirmation is required." }, { status: 400 }); }
+  const body = await readSafeJson(request, 1024);
+  if (!body.ok) return NextResponse.json({ error: body.reason === "too_large" ? "Purchase confirmation request is too large." : "Explicit manual purchase confirmation is required." }, { status: body.reason === "too_large" ? 413 : 400 });
+  const confirmation = body.value;
   if (!confirmation || typeof confirmation !== "object" || (confirmation as { manualConfirmation?: unknown }).manualConfirmation !== true) return NextResponse.json({ error: "Explicit manual purchase confirmation is required." }, { status: 403 });
   const { id: rawId } = await context.params;
   const parsed = paramsSchema.safeParse({ id: rawId });

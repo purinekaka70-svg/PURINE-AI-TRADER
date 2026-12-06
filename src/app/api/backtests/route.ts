@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { createClient } from "@/lib/supabase/server";
 import { runWalkForwardBacktest } from "@/lib/analysis/backtest";
+import { readSafeJson } from "@/lib/http/safe-json";
 
 export const dynamic = "force-dynamic";
 const requestSchema = z.object({ symbol: z.string().regex(/^\w{2,30}$/) });
@@ -12,9 +13,9 @@ export async function POST(request: Request) {
   const { data: claimsData, error: authError } = await supabase.auth.getClaims();
   const subject = claimsData?.claims?.sub;
   if (authError || !subject) return NextResponse.json({ error: "Sign in required." }, { status: 401 });
-  let raw: unknown;
-  try { raw = await request.json(); } catch { return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 }); }
-  const parsed = requestSchema.safeParse(raw);
+  const body = await readSafeJson(request, 4 * 1024);
+  if (!body.ok) return NextResponse.json({ error: body.reason === "too_large" ? "Backtest request is too large." : "Invalid JSON body." }, { status: body.reason === "too_large" ? 413 : 400 });
+  const parsed = requestSchema.safeParse(body.value);
   if (!parsed.success) return NextResponse.json({ error: "Invalid market symbol." }, { status: 400 });
   const ticks: { price: number; observed_at: string; observation_seq: number }[] = [];
   for (let offset = 0; offset < 6000; offset += 1000) {

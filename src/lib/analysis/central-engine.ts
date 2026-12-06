@@ -1,5 +1,5 @@
 import { analyzeMarketData, type Analysis, type CandleObservation, type TickObservation } from "./engine.ts";
-import type { TimeframeConfirmation } from "./decision.ts";
+import type { CentralDecision, TimeframeConfirmation } from "./decision.ts";
 import { closedCandlesByTimeframe } from "./candle-completion.ts";
 export { readUserMarketAnnotations } from "../chart/drawings.ts";
 
@@ -75,4 +75,26 @@ export function inferShortTermBias(analysis: Pick<Analysis, "direction" | "direc
   const rise = signs.filter(value => value > 0).length;
   const fall = signs.filter(value => value < 0).length;
   return rise >= 2 ? "RISE" : fall >= 2 ? "FALL" : "WAIT";
+}
+
+/** Do not publish or execute a contract-horizon call against a clear chart-frame reversal. */
+export function blockConflictingTimeframeDecision(input: {
+  decision: CentralDecision;
+  chartBias: Analysis["direction"];
+  contractBias: Analysis["direction"];
+  chartTimeframeSeconds: number;
+  forecastTimeframeSeconds: number;
+}): CentralDecision {
+  const { decision, chartBias, contractBias, chartTimeframeSeconds, forecastTimeframeSeconds } = input;
+  if (chartBias === "WAIT" || contractBias === "WAIT" || chartBias === contractBias) return decision;
+  const reason = `${chartTimeframeSeconds / 60}m chart momentum is ${chartBias}, opposing the ${forecastTimeframeSeconds / 60}m contract forecast ${contractBias}.`;
+  return {
+    ...decision,
+    direction: "WAIT",
+    confidence: null,
+    contractParameters: null,
+    riskAssessment: { ...decision.riskAssessment, executionEligible: false },
+    rejectionReasons: [...new Set([...decision.rejectionReasons, reason])],
+    explanation: `WAIT. ${reason} The chart direction and selected contract horizon disagree; rescan after the next completed candle.`,
+  };
 }

@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { analyzeAcrossTimeframes, inferShortTermBias, readUserMarketAnnotations } from "@/lib/analysis/central-engine";
+import { analyzeAcrossTimeframes, blockConflictingTimeframeDecision, inferShortTermBias, readUserMarketAnnotations } from "@/lib/analysis/central-engine";
 import { createCentralDecision, promoteConfirmedBiasEntry, requireConfirmedEntry } from "@/lib/analysis/decision";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
@@ -130,26 +130,34 @@ export async function POST(request: Request) {
       sessionLimits: "ENFORCED_BY_DERIV_DEMO_RISK_ENGINE",
     },
   });
-  const shortTermBias = inferShortTermBias(analysis);
-  const scanDirection = provisionalDecision.direction === "WAIT" ? shortTermBias : provisionalDecision.direction;
+  const contractForecastBias = inferShortTermBias(analysis);
+  const chartAnalysis = acrossTimeframes.timeframeAnalyses.find(item => item.timeframeSeconds === parsed.data.timeframe)?.analysis ?? analysis;
+  const shortTermBias = inferShortTermBias(chartAnalysis);
+  const timeframeConflict = shortTermBias !== "WAIT" && contractForecastBias !== "WAIT" && shortTermBias !== contractForecastBias;
+  const scanDirection = timeframeConflict ? shortTermBias : provisionalDecision.direction === "WAIT" ? contractForecastBias : provisionalDecision.direction;
   const timeframeAllowsEntry = timeframeConfirmation.status === "ALIGNED" || timeframeConfirmation.status === "NEUTRAL";
   const marketScan = scanMarketStructure({ market: parsed.data.symbol, timeframeSeconds: parsed.data.timeframe, forecastTimeframeSeconds: acrossTimeframes.forecastTimeframeSeconds, durationMinutes: parsed.data.durationMinutes, ticks: marketData.ticks, candles, analysis, centralDirection: scanDirection, timeframeAligned: timeframeConfirmation.status === "ALIGNED", timeframeAllowsEntry, analyzedTimeframes: timeframes.filter(period => (completedCandlesByTimeframe[period]?.length ?? 0) > 0), now: latest.epoch });
   const durationOutlook = [1, 2, 5, 10, 15].map(durationMinutes => {
     const evaluated = analyzeAcrossTimeframes({ ticks: marketData.ticks, candlesByTimeframe: completedCandlesByTimeframe, primaryTimeframe: parsed.data.timeframe, contractDurationMinutes: durationMinutes, historicalTicks, asOfEpoch: latest.epoch });
-    const bias = inferShortTermBias(evaluated.analysis);
+    const contractBias = inferShortTermBias(evaluated.analysis);
+    const chartAnalysis = evaluated.timeframeAnalyses.find(item => item.timeframeSeconds === parsed.data.timeframe)?.analysis ?? evaluated.analysis;
+    const chartBias = inferShortTermBias(chartAnalysis);
+    const directionConflict = chartBias !== "WAIT" && contractBias !== "WAIT" && chartBias !== contractBias;
+    const bias = directionConflict ? chartBias : contractBias;
     const allowsEntry = evaluated.timeframeConfirmation.status === "ALIGNED" || evaluated.timeframeConfirmation.status === "NEUTRAL";
     const scan = scanMarketStructure({ market: parsed.data.symbol, timeframeSeconds: parsed.data.timeframe, forecastTimeframeSeconds: evaluated.forecastTimeframeSeconds, durationMinutes, ticks: marketData.ticks, candles, analysis: evaluated.analysis, centralDirection: bias, timeframeAligned: evaluated.timeframeConfirmation.status === "ALIGNED", timeframeAllowsEntry: allowsEntry, analyzedTimeframes: timeframes.filter(period => (completedCandlesByTimeframe[period]?.length ?? 0) > 0), now: latest.epoch });
     const setup = bias === "RISE" || bias === "FALL" ? scan?.setups[bias] ?? null : null;
-    const rate = bias === "RISE" || bias === "FALL" ? ratesByDuration[durationMinutes][bias] : null;
-    const entryConfirmed = setup?.status === "CONFIRMED" && allowsEntry && !["high", "unassessed"].includes(evaluated.analysis.risk);
-    return { durationMinutes, direction: entryConfirmed ? bias : "WAIT", entryStatus: setup?.status ?? "WAIT", empiricalRate: rate };
+    const rate = contractBias === "RISE" || contractBias === "FALL" ? ratesByDuration[durationMinutes][contractBias] : null;
+    const entryConfirmed = !directionConflict && setup?.status === "CONFIRMED" && allowsEntry && !["high", "unassessed"].includes(evaluated.analysis.risk);
+    return { durationMinutes, direction: entryConfirmed ? bias : "WAIT", entryStatus: directionConflict ? "TIMEFRAME_CONFLICT" : setup?.status ?? "WAIT", empiricalRate: rate };
   });
   const recommendedDuration = durationOutlook.filter(item => item.direction !== "WAIT" && item.empiricalRate?.calibrated && item.empiricalRate.lowerBound95 !== null)
     .sort((a, b) => (b.empiricalRate?.lowerBound95 ?? 0) - (a.empiricalRate?.lowerBound95 ?? 0))[0] ?? null;
   const entrySetup = scanDirection === "RISE" || scanDirection === "FALL" ? marketScan?.setups[scanDirection] ?? null : null;
   const biasConfirmed = promoteConfirmedBiasEntry(provisionalDecision, shortTermBias, entrySetup);
   const confirmedDecision = requireConfirmedEntry(biasConfirmed, biasConfirmed.direction === "RISE" || biasConfirmed.direction === "FALL" ? marketScan?.setups[biasConfirmed.direction] ?? null : null);
-  const decision = applyPersonalLearningGuard(confirmedDecision, personalLearning);
+  const timeframeGuardedDecision = blockConflictingTimeframeDecision({ decision: confirmedDecision, chartBias: shortTermBias, contractBias: contractForecastBias, chartTimeframeSeconds: parsed.data.timeframe, forecastTimeframeSeconds: acrossTimeframes.forecastTimeframeSeconds });
+  const decision = applyPersonalLearningGuard(timeframeGuardedDecision, personalLearning);
   const finalAnalysis = { ...analysis, direction: decision.direction, evidenceScore: decision.direction === "WAIT" ? 0 : analysis.evidenceScore, rejectionReasons: decision.rejectionReasons, explanation: decision.explanation };
   const row = {
     user_id: subject,
@@ -231,5 +239,5 @@ export async function POST(request: Request) {
     const { data: recent } = await admin.from("risk_events").select("id").eq("user_id", subject).eq("market_symbol", parsed.data.symbol).eq("event_type", event.eventType).gte("created_at", since).limit(1);
     if (!recent?.length) await admin.from("risk_events").insert({ user_id: subject, market_symbol: parsed.data.symbol, severity: event.severity, event_type: event.eventType, details: event.details });
   }
-  return NextResponse.json({ analysis: finalAnalysis, decision, shortTermBias, marketScan, personalLearning, empiricalDirectionalRates: { durationMinutes: parsed.data.durationMinutes, timeframeSeconds: parsed.data.timeframe, method: "non-overlapping matured outcomes for this user, market, timeframe, duration, and strategy", minimumSamplesPerDirection: 30, RISE: empiricalRates.RISE, FALL: empiricalRates.FALL }, durationOutlook: { recommendation: recommendedDuration ? { durationMinutes: recommendedDuration.durationMinutes, direction: recommendedDuration.direction, conservativeHistoricalRate: recommendedDuration.empiricalRate?.lowerBound95, sampleCount: recommendedDuration.empiricalRate?.samples, note: "Strongest calibrated history among current confirmed entries; verify the live quote expected value before purchase." } : null, candidates: durationOutlook }, systemStatus: centralSystemStatus(decision.direction === "WAIT" ? "WAITING_FOR_OPPORTUNITY" : "OPPORTUNITY_DETECTED", { market: parsed.data.symbol, detail: decision.direction === "WAIT" ? decision.explanation : "A verified directional setup passed market and timeframe checks; execution still requires risk validation." }), timeframeAnalyses: timeframeAnalyses.map(item => ({ timeframeSeconds: item.timeframeSeconds, ema9: item.analysis.emaFast, ema21: item.analysis.emaSlow, ema50: item.analysis.ema50, macd: item.analysis.macd, macdSignal: item.analysis.macdSignal, structure: item.analysis.structure })), timeframeConfirmation, signalRecorded: Boolean(data?.id), signalId: data?.id ?? null }, { headers: { "Cache-Control": "private, no-store" } });
+  return NextResponse.json({ analysis: finalAnalysis, decision, shortTermBias, contractForecastBias, chartTimeframeBias: shortTermBias, marketScan, personalLearning, empiricalDirectionalRates: { durationMinutes: parsed.data.durationMinutes, timeframeSeconds: parsed.data.timeframe, method: "non-overlapping matured outcomes for this user, market, timeframe, duration, and strategy", minimumSamplesPerDirection: 30, RISE: empiricalRates.RISE, FALL: empiricalRates.FALL }, durationOutlook: { recommendation: recommendedDuration ? { durationMinutes: recommendedDuration.durationMinutes, direction: recommendedDuration.direction, conservativeHistoricalRate: recommendedDuration.empiricalRate?.lowerBound95, sampleCount: recommendedDuration.empiricalRate?.samples, note: "Strongest calibrated history among current confirmed entries; verify the live quote expected value before purchase." } : null, candidates: durationOutlook }, systemStatus: centralSystemStatus(decision.direction === "WAIT" ? "WAITING_FOR_OPPORTUNITY" : "OPPORTUNITY_DETECTED", { market: parsed.data.symbol, detail: decision.direction === "WAIT" ? decision.explanation : "A verified directional setup passed market and timeframe checks; execution still requires risk validation." }), timeframeAnalyses: timeframeAnalyses.map(item => ({ timeframeSeconds: item.timeframeSeconds, ema9: item.analysis.emaFast, ema21: item.analysis.emaSlow, ema50: item.analysis.ema50, macd: item.analysis.macd, macdSignal: item.analysis.macdSignal, structure: item.analysis.structure })), timeframeConfirmation, signalRecorded: Boolean(data?.id), signalId: data?.id ?? null }, { headers: { "Cache-Control": "private, no-store" } });
 }

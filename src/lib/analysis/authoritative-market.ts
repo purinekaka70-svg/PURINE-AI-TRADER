@@ -1,11 +1,11 @@
-import { analyzeAcrossTimeframes, inferShortTermBias } from "@/lib/analysis/central-engine";
+import { analyzeAcrossTimeframes, blockConflictingTimeframeDecision, inferShortTermBias } from "@/lib/analysis/central-engine";
 import { createCentralDecision, promoteConfirmedBiasEntry, requireConfirmedEntry, type CentralDecision, type PerformanceContext, type RiskContext } from "@/lib/analysis/decision";
 import type { CandleObservation, Direction, TickObservation } from "@/lib/analysis/engine";
 import { scanMarketStructure, type MarketScan } from "@/lib/analysis/market-scanner";
 import { fetchDerivMultiTimeframeData } from "@/lib/deriv/public-market";
 
 export type VerifiedMarketData = { ticks: TickObservation[]; candlesByTimeframe: Record<number, CandleObservation[]> };
-export type AuthoritativeMarketResult = { analysis: ReturnType<typeof analyzeAcrossTimeframes>["analysis"]; timeframeAnalyses: ReturnType<typeof analyzeAcrossTimeframes>["timeframeAnalyses"]; closedCandlesByTimeframe: ReturnType<typeof analyzeAcrossTimeframes>["closedCandlesByTimeframe"]; timeframeConfirmation: ReturnType<typeof analyzeAcrossTimeframes>["timeframeConfirmation"]; decision: CentralDecision; marketScan: MarketScan | null; currentPrice: number; dataTimestamp: number };
+export type AuthoritativeMarketResult = { analysis: ReturnType<typeof analyzeAcrossTimeframes>["analysis"]; timeframeAnalyses: ReturnType<typeof analyzeAcrossTimeframes>["timeframeAnalyses"]; closedCandlesByTimeframe: ReturnType<typeof analyzeAcrossTimeframes>["closedCandlesByTimeframe"]; timeframeConfirmation: ReturnType<typeof analyzeAcrossTimeframes>["timeframeConfirmation"]; chartTimeframeBias: Direction; contractForecastBias: Direction; decision: CentralDecision; marketScan: MarketScan | null; currentPrice: number; dataTimestamp: number };
 
 const unknownPerformance: PerformanceContext = { availability: "UNKNOWN", resolvedDirectionalSignals: 0, correctDirectionalSignals: 0, directionalHitRate: null, confidenceCalibrationAvailable: false };
 function unknownRisk(level: RiskContext["level"]): RiskContext {
@@ -35,15 +35,19 @@ export function decideVerifiedMarket(input: {
     expiresAt: new Date((latest.epoch + 45) * 1000).toISOString(), apiVerification: "VERIFIED", visualVerification: "NOT_SHARED",
     timeframeConfirmation, performance: input.performance ?? unknownPerformance, risk: input.risk ?? unknownRisk(analysis.risk), userAnnotations: input.userAnnotations,
   });
-  const shortTermBias = inferShortTermBias(analysis);
-  const scanDirection = provisional.direction === "WAIT" ? shortTermBias : provisional.direction;
+  const contractForecastBias = inferShortTermBias(analysis);
+  const chartAnalysis = timeframeAnalyses.find(item => item.timeframeSeconds === input.timeframeSeconds)?.analysis ?? analysis;
+  const chartTimeframeBias = inferShortTermBias(chartAnalysis);
+  const timeframeConflict = chartTimeframeBias !== "WAIT" && contractForecastBias !== "WAIT" && chartTimeframeBias !== contractForecastBias;
+  const scanDirection = timeframeConflict ? chartTimeframeBias : provisional.direction === "WAIT" ? contractForecastBias : provisional.direction;
   const timeframeAllowsEntry = timeframeConfirmation.status === "ALIGNED" || timeframeConfirmation.status === "NEUTRAL";
   const marketScan = scanMarketStructure({ market: input.market, timeframeSeconds: input.timeframeSeconds, forecastTimeframeSeconds, durationMinutes: input.durationMinutes, ticks: input.data.ticks, candles, analysis, centralDirection: scanDirection, timeframeAligned: timeframeConfirmation.status === "ALIGNED", timeframeAllowsEntry, analyzedTimeframes: Object.keys(closedCandlesByTimeframe).map(Number).filter(value => (closedCandlesByTimeframe[value]?.length ?? 0) > 0), now: latest.epoch });
   const setup = scanDirection === "RISE" || scanDirection === "FALL" ? marketScan?.setups[scanDirection] ?? null : null;
-  const biasConfirmed = promoteConfirmedBiasEntry(provisional, shortTermBias, setup);
-  const decision = requireConfirmedEntry(biasConfirmed, biasConfirmed.direction === "RISE" || biasConfirmed.direction === "FALL" ? marketScan?.setups[biasConfirmed.direction] ?? null : null);
+  const biasConfirmed = promoteConfirmedBiasEntry(provisional, scanDirection, setup);
+  const entryDecision = requireConfirmedEntry(biasConfirmed, biasConfirmed.direction === "RISE" || biasConfirmed.direction === "FALL" ? marketScan?.setups[biasConfirmed.direction] ?? null : null);
+  const decision = blockConflictingTimeframeDecision({ decision: entryDecision, chartBias: chartTimeframeBias, contractBias: contractForecastBias, chartTimeframeSeconds: input.timeframeSeconds, forecastTimeframeSeconds });
   const finalAnalysis = { ...analysis, direction: decision.direction, evidenceScore: decision.direction === "WAIT" ? 0 : analysis.evidenceScore, rejectionReasons: decision.rejectionReasons, explanation: decision.explanation };
-  return { analysis: finalAnalysis, timeframeAnalyses, closedCandlesByTimeframe, timeframeConfirmation, decision, marketScan, currentPrice: latest.quote, dataTimestamp: latest.epoch };
+  return { analysis: finalAnalysis, timeframeAnalyses, closedCandlesByTimeframe, timeframeConfirmation, chartTimeframeBias, contractForecastBias, decision, marketScan, currentPrice: latest.quote, dataTimestamp: latest.epoch };
 }
 
 export async function fetchAuthoritativeDerivDecision(market: string, timeframeSeconds: number, durationMinutes = 1, nowMs = Date.now()) {

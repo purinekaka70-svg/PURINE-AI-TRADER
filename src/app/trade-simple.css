@@ -53,7 +53,8 @@
 .trade-signal-card header small{color:#9ca9a8;font-size:9px;font-weight:700;letter-spacing:.6px}
 .trade-signal-card header b{font-size:17px;line-height:1.15}
 .trade-signal-card header>span{color:#f0d27b;font-size:15px;font-weight:700;font-variant-numeric:tabular-nums}
-.trade-signal-card.rise header b{color:#56d7aa}.trade-signal-card.fall header b{color:#ef8b82}.trade-signal-card.wait header b{color:#d9c27b}
+.trade-signal-card.rise header b{color:#56d7aa}.trade-signal-card.fall header b{color:#ef8b82}.trade-signal-card.wait header b{color:#d9c27b}.trade-signal-card.mixed{border-color:#9a7941}.trade-signal-card.mixed header b{color:#e7c77d}
+.trade-signal-conflict{margin:0;padding:8px 9px;border-left:3px solid #d6b568;border-radius:3px;background:#211d13;color:#e2d4ae;font-size:10px;line-height:1.45}
 .trade-signal-card>p{margin:0;color:#b4c0bf;font-size:11px;line-height:1.4}
 .trade-signal-levels{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
 .trade-signal-levels>span{display:grid;gap:4px;min-width:0;padding:7px 8px;border:1px solid #29353a;border-radius:5px;background:#0c1216;color:#899797;font-size:8px;font-weight:700;letter-spacing:.45px}
